@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFOperator, PDFString, StandardFonts, type PDFOperatorNames } from 'pdf-lib';
-import type { Rect, TextLine } from '../types/pdf';
+import type { PdfRect, TextLine } from '../types/pdf';
 import { applyRedactions, auditRedaction, auditTerms } from '../core/redactionEngine';
 import { findMatches, literalPattern, PATTERNS, textUnder } from '../core/redactionMarks';
 import { contains } from '../core/coordinates';
@@ -8,9 +8,9 @@ import { buildPdf } from '../core/pdfExporter';
 import { makeMark } from '../core/redactionMarks';
 import { BLACK_JPEG, contentFor, pageRef, textOf, textPdf } from './helpers';
 
-const line = (text: string, rect: Rect = { x: 0, y: 0, w: text.length * 10, h: 12 }, rot: TextLine['rot'] = 0): TextLine =>
-  ({ text, rect, rot, size: 12, font: 'sans', bold: false, italic: false }) as TextLine;
-const area: Rect = { x: 40, y: 690, w: 300, h: 30 };
+const line = (text: string, rect: PdfRect = { x: 0, y: 0, width: text.length * 10, height: 12 }, rot: TextLine['rot'] = 0): TextLine =>
+  ({ text, rect, rot, size: 12, fontFamily: 'Helvetica', bold: false, italic: false }) as TextLine;
+const area: PdfRect = { x: 40, y: 690, width: 300, height: 30 };
 
 /** Two pages, a secret on the first, and copies of it everywhere a PDF can hide one. */
 async function leakyPdf(): Promise<Uint8Array> {
@@ -58,10 +58,10 @@ describe('finding text', () => {
     // Never less than the letters, never more than a quarter of a letter beyond them.
     expect(m.rect.x).toBeLessThan(from);
     expect(m.rect.x).toBeGreaterThan(from - 3.5);
-    expect(m.rect.x + m.rect.w).toBeGreaterThan(to);
-    expect(m.rect.x + m.rect.w).toBeLessThan(to + 3.5);
+    expect(m.rect.x + m.rect.width).toBeGreaterThan(to);
+    expect(m.rect.x + m.rect.width).toBeLessThan(to + 3.5);
     expect(m.rect.y).toBeLessThan(697);
-    expect(m.rect.y + m.rect.h).toBeGreaterThan(711);
+    expect(m.rect.y + m.rect.height).toBeGreaterThan(711);
     expect(textUnder(lines, glyphs, { ...m.rect })).toBe(secret);
   });
 
@@ -117,33 +117,40 @@ describe('finding text', () => {
 });
 
 describe('redaction', () => {
-  const plan = { marks: new Map([[0, [area]]]), terms: ['Account 5555-1234-9999', 'ab'] };
+  const mark = (text: string) => makeMark(pageRef(), area, text, 'Search', '#000000');
+  const plan = { marks: new Map([[0, [mark('Account 5555-1234-9999'), mark('ab')]]]) };
 
   it('fails the audit while anything is left', async () => {
-    const report = await auditRedaction(await leakyPdf(), plan, null);
+    const report = await auditRedaction(await leakyPdf(), plan, 200, null);
     expect(report.passed).toBe(false);
+    expect(report.leakedSnippets).toMatchObject([{ pageNumber: 1, leakedText: expect.stringContaining('5555-1234-9999') }]);
+    expect(report.metadataStripped).toBe(false);
     expect(report.checks.filter((c) => !c.ok).length).toBeGreaterThanOrEqual(3);
   });
 
   it('removes the page text and every hidden copy, and keeps other pages intact', async () => {
     const out = await applyRedactions(await leakyPdf(), plan, new Map([[0, BLACK_JPEG]]));
-    const report = await auditRedaction(out, plan, null);
+    const report = await auditRedaction(out, plan, 200, null);
     expect(report.checks.filter((c) => !c.ok)).toEqual([]);
-    expect(report.passed).toBe(true);
+    expect(report).toMatchObject({ passed: true, leakedSnippets: [], metadataStripped: true, pagesAudited: 2, rasterDpiUsed: 200 });
+    expect(Date.now() - report.auditedAt).toBeLessThan(60_000);
     expect(await textOf(out)).toEqual(['', 'Public page']);
   });
 
   it('reports the same text on pages that were not marked', async () => {
     const src = await (await textPdf(['Asha Verma', 'Letter to Asha Verma'])).save();
-    const p = { marks: new Map([[0, [area]]]), terms: ['Asha Verma'] };
-    const report = await auditRedaction(await applyRedactions(src, p, new Map([[0, BLACK_JPEG]])), p, null);
+    const p = { marks: new Map([[0, [mark('Asha Verma')]]]) };
+    const report = await auditRedaction(await applyRedactions(src, p, new Map([[0, BLACK_JPEG]])), p, 200, null);
     expect(report).toMatchObject({ passed: true, elsewhere: [{ term: 'asha verma', pages: [1] }] });
   });
 
   it('refuses to export marks that were never applied', async () => {
     const bytes = await (await textPdf(['Secret'])).save();
-    const content = { ...contentFor({ a: 1 }, [pageRef()]), objects: [makeMark(pageRef(), area, 'Secret')] };
+    const content = { ...contentFor({ a: 1 }, [pageRef()]), redactions: [mark('Secret')] };
     await expect(buildPdf(content, async () => bytes)).rejects.toThrow(/redaction marks/);
+    // A mark on a page that is gone has nothing left to hide.
+    const gone = { ...content, pages: [pageRef({ deleted: true }), pageRef({ id: 'p2' })] };
+    expect(await textOf(await buildPdf(gone, async () => bytes))).toEqual(['Secret']);
   });
 
   it('does not search for fragments that match everywhere', () => {

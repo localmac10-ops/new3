@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Crop, ImagePlus, RotateCw, Trash2, X } from 'lucide-react';
 import { captureFrame, closeCamera, normalizePhoto, openCamera, renderScan, type PaperSize, type ScanEdit, type ScanPage } from '../../core/cameraScanEngine';
+import type { ScanFilter } from '../../types/pdf';
 import { normalizeRotation } from '../../core/coordinates';
 import { dragCorner, FULL_CROP, turnCrop, type CropCorner } from '../../core/imageOps';
 import { newId, useDoc } from '../../store/documentStore';
@@ -10,9 +11,8 @@ import { runJob } from '../../workers/jobQueue';
 import { Button, cx, Hint, IconButton, Modal, Segmented, useBackToClose, useObjectUrl } from '../ui';
 import { useAsync } from '../hooks';
 
-type Filter = ScanEdit['filter'];
-const FILTERS: { value: Filter; label: string }[] = [
-  { value: 'none', label: 'Photo' }, { value: 'color', label: 'Colour' }, { value: 'gray', label: 'Gray' }, { value: 'bw', label: 'B&W' },
+const FILTERS: { value: ScanFilter; label: string }[] = [
+  { value: 'original', label: 'Original' }, { value: 'magic', label: 'Magic colour' }, { value: 'bw', label: 'B&W' },
 ];
 
 const close = () => uiStore.set({ modal: null });
@@ -20,7 +20,7 @@ const close = () => uiStore.set({ modal: null });
 export default function CameraScannerModal() {
   const hasDoc = useDoc((s) => s.content !== null);
   const [pages, setPages] = useState<ScanPage[]>([]);
-  const [filter, setFilter] = useState<Filter>('color');
+  const [filter, setFilter] = useState<ScanFilter>('magic');
   const [paper, setPaper] = useState<PaperSize>('a4');
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [editing, setEditing] = useState<ScanPage | null>(null);
@@ -41,7 +41,7 @@ export default function CameraScannerModal() {
     input.value = '';
     if (files.length) void attempt(() => runJob('Preparing photos', (job) => job.each(files, async (f) => add(await normalizePhoto(f)))));
   };
-  const refilter = (next: Filter) => {
+  const refilter = (next: ScanFilter) => {
     setFilter(next);
     if (pages.length) {
       void attempt(() => runJob('Applying filter', async (job) => {
@@ -64,7 +64,7 @@ export default function CameraScannerModal() {
     if (!(await openImagesAsPdf(pages.map((p) => p.result), paper, name, mode))) return;
     toast('Scan added. Run OCR to make it searchable.', 'success');
     close();
-    setTool('view');
+    setTool('select');
   };
 
   if (editing) return <Modal title="Turn and crop" onClose={() => setEditing(null)}><ScanEditor page={editing} onDone={(edit) => void applyEdit(editing, edit)} /></Modal>;
@@ -168,7 +168,7 @@ const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-0.02, 0], ArrowR
 function ScanEditor({ page, onDone }: { page: ScanPage; onDone(edit: ScanEdit): void }) {
   const [{ turn, crop }, setEdit] = useState(page.edit);
   const frame = useRef<HTMLDivElement>(null);
-  const upright = useAsync(() => renderScan(page.original, { filter: 'none', turn, crop: FULL_CROP }), [page, turn]);
+  const upright = useAsync(() => renderScan(page.original, { filter: 'original', turn, crop: FULL_CROP }), [page, turn]);
   const url = useObjectUrl(upright);
   const pull = (corner: CropCorner, x: number, y: number) => setEdit((e) => ({ ...e, crop: dragCorner(e.crop, corner, x, y) }));
   return (

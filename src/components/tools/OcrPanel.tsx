@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { CircleCheck, CloudDownload, Copy, Download, ScanText } from 'lucide-react';
+import type { OcrLanguage } from '../../types/pdf';
 import type { OcrLang } from '../../types/workers';
 import type { OcrOutcome } from '../../core/ocrEngine';
-import { requireContent, useDoc } from '../../store/documentStore';
+import { useDoc, usePages } from '../../store/documentStore';
 import { attempt, downloadBlob, ocrCurrent } from '../../store/session';
 import { toast, useUi } from '../../store/uiStore';
 import { parseRanges } from '../../core/pageOrder';
@@ -10,19 +11,19 @@ import { storedLanguages } from '../../core/selfTest';
 import { useAsync, useProfile } from '../hooks';
 import { Button, Hint, inputClass, Labeled, Segmented, Slider, Toggle } from '../ui';
 
-type LangChoice = 'eng' | 'hin' | 'both';
-const LANGS: Record<LangChoice, OcrLang[]> = { eng: ['eng'], hin: ['hin'], both: ['hin', 'eng'] };
+const MODELS: Record<OcrLanguage, OcrLang[]> = { eng: ['eng'], hin: ['hin'], 'eng+hin': ['hin', 'eng'] };
 const LANG_NAME: Record<OcrLang, string> = { eng: 'English', hin: 'Hindi' };
 
 export default function OcrPanel() {
   const { defaultOcrDpi, recommendedBatchSize, maxCanvasPixels } = useProfile();
-  const count = useDoc((s) => s.content?.pages.length ?? 0);
+  const pages = usePages();
+  const count = pages.length;
   const name = useDoc((s) => s.name);
   const current = useUi((s) => s.currentPage);
-  const [lang, setLang] = useState<LangChoice>('both');
+  const [lang, setLang] = useState<OcrLanguage>('eng+hin');
   const [scope, setScope] = useState<'all' | 'current' | 'range'>('all');
   const [range, setRange] = useState('');
-  const [dpi, setDpi] = useState(defaultOcrDpi);
+  const [dpi, setDpi] = useState<number>(defaultOcrDpi);
   const [skip, setSkip] = useState(true);
   const [out, setOut] = useState<OcrOutcome | null>(null);
   const [runs, setRuns] = useState(0);
@@ -33,10 +34,10 @@ export default function OcrPanel() {
     const targets = await attempt(async () => {
       if (scope === 'current') return [Math.min(current, count - 1)];
       if (scope === 'range') return [...new Set(parseRanges(range, count).flat())].sort((a, b) => a - b);
-      return requireContent().pages.map((_, i) => i);
+      return pages.map((_, i) => i);
     });
     if (!targets) return;
-    const result = await ocrCurrent(targets, { langs: LANGS[lang], dpi, skipTextPages: skip });
+    const result = await ocrCurrent(targets, { language: lang, dpi, skipTextPages: skip });
     setRuns((n) => n + 1);
     if (!result) return;
     setOut(result);
@@ -45,10 +46,10 @@ export default function OcrPanel() {
   };
   return (
     <>
-      <Segmented label="Language" value={lang} onChange={setLang} options={[{ value: 'both', label: 'हिन्दी + English' }, { value: 'hin', label: 'हिन्दी' }, { value: 'eng', label: 'English' }]} />
+      <Segmented label="Language" value={lang} onChange={setLang} options={[{ value: 'eng+hin', label: 'हिन्दी + English' }, { value: 'hin', label: 'हिन्दी' }, { value: 'eng', label: 'English' }]} />
       {stored && (
         <ul className="space-y-1.5 text-[13px]" aria-label="Language data">
-          {LANGS[lang].map((l) => {
+          {MODELS[lang].map((l) => {
             const ready = stored.includes(l);
             const Icon = ready ? CircleCheck : CloudDownload;
             return (

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { PanelRightClose, PanelRightOpen } from 'lucide-react';
-import { useDoc } from '../../store/documentStore';
+import { usePages } from '../../store/documentStore';
 import { setPrefs, usePrefs } from '../../store/prefsStore';
 import { uiStore, useUi } from '../../store/uiStore';
 import { cx, IconButton } from '../ui';
@@ -21,7 +21,7 @@ export function DesktopSidebar() {
 }
 
 function Rail() {
-  const pages = useDoc((s) => s.content?.pages) ?? [];
+  const pages = usePages();
   const current = useUi((s) => s.currentPage);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {

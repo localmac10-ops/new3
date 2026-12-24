@@ -17,8 +17,8 @@ describe('coordinates', () => {
   });
 
   it.each(ROTATIONS)('keeps every page corner inside the displayed page at %i degrees', (rot) => {
-    const size = displaySize(view, rot);
-    expect(mapRect(pdfToDisplay(view, rot), { x: 10, y: 20, w: 600, h: 800 })).toEqual({ x: 0, y: 0, ...size });
+    const size = displaySize({ widthPt: 600, heightPt: 800 }, rot);
+    expect(mapRect(pdfToDisplay(view, rot), { x: 10, y: 20, width: 600, height: 800 })).toEqual({ x: 0, y: 0, width: size.w, height: size.h });
   });
 
   it('puts the PDF top-left corner where /Rotate says', () => {
@@ -29,7 +29,7 @@ describe('coordinates', () => {
   });
 
   it.each(ROTATIONS)('draws upright local content at %i degrees', (rot) => {
-    const rect = { x: 100, y: 200, w: 80, h: 40 };
+    const rect = { x: 100, y: 200, width: 80, height: 40 };
     const m = localToDisplay(rect, rot, view, rot);
     // Upright means: no shear, x to the right, y down.
     expect(m.slice(0, 4).map((v) => Math.round(v) + 0)).toEqual([1, 0, 0, 1]);
@@ -47,7 +47,7 @@ describe('coordinates', () => {
 
   it('normalizes rotations, clamps and intersects rectangles', () => {
     expect([-90, 450, 720, 89].map(normalizeRotation)).toEqual([270, 90, 0, 90]);
-    expect(clampRect({ x: 600, y: -50, w: 100, h: 60 }, view)).toEqual({ x: 510, y: 20, w: 100, h: 60 });
-    expect(intersects({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 5, h: 5 })).toBe(false);
+    expect(clampRect({ x: 600, y: -50, width: 100, height: 60 }, view)).toEqual({ x: 510, y: 20, width: 100, height: 60 });
+    expect(intersects({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 5, height: 5 })).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ export function BottomNav() {
         const { icon: Icon } = toolInfo(tools[0]);
         const active = tools.includes(tool);
         return (
-          <button key={label} type="button" aria-pressed={active} onClick={() => setTool(active ? 'view' : tools[0])}
+          <button key={label} type="button" aria-pressed={active} onClick={() => setTool(active ? 'select' : tools[0])}
             className={cx('relative flex h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors', active ? 'text-fog-50' : 'text-fog-400')}>
             {active && <span aria-hidden className="absolute top-0 h-[3px] w-8 rounded-b bg-red-line" />}
             <Icon size={21} strokeWidth={1.9} aria-hidden />{label}

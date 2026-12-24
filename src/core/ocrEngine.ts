@@ -1,6 +1,6 @@
 import { PDFOperator, PDFString, type PDFDocument, type PDFOperatorNames, type PDFPage, type PDFRef } from 'pdf-lib';
-import type { PageRef } from '../types/pdf';
-import type { OcrLang, OcrPageResult } from '../types/workers';
+import type { OcrLanguage, PageDescriptor } from '../types/pdf';
+import type { OcrPageResult } from '../types/workers';
 import { apply, displayToPdf, pageRotation } from './coordinates';
 import { getProfile } from './deviceTier';
 import { getPdfPage, getTextLines, renderPage } from './pdfLoader';
@@ -52,7 +52,7 @@ export function addInvisibleFont(doc: PDFDocument): PDFRef {
 }
 
 /** Writes recognised words behind the page image. `pxPerPt` is the scale the page was rendered at. */
-export function addTextLayer(page: PDFPage, font: PDFRef, ref: PageRef, result: OcrPageResult, pxPerPt: number): void {
+export function addTextLayer(page: PDFPage, font: PDFRef, ref: PageDescriptor, result: OcrPageResult, pxPerPt: number): void {
   const key = page.node.newFontDictionary('OCR', font);
   const toPdf = displayToPdf(ref.view, pageRotation(ref));
   const f = (n: number) => n.toFixed(4);
@@ -91,7 +91,7 @@ export function addTextLayer(page: PDFPage, font: PDFRef, ref: PageRef, result: 
 }
 
 export interface OcrOptions {
-  langs: OcrLang[];
+  language: OcrLanguage;
   dpi: number;
   /** Leave pages that already have selectable text alone. */
   skipTextPages: boolean;
@@ -106,8 +106,8 @@ export interface OcrOutcome {
 }
 
 /** `pages` and `bytes` must describe the same, already materialised document. */
-export async function ocrDocument(bytes: Uint8Array, pages: PageRef[], targets: number[], opts: OcrOptions, job: JobContext): Promise<OcrOutcome> {
-  await startOcr(opts.langs, job.detail);
+export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], targets: number[], opts: OcrOptions, job: JobContext): Promise<OcrOutcome> {
+  await startOcr(opts.language, job.detail);
   const results = new Map<number, { result: OcrPageResult; scale: number }>();
   let skipped = 0;
   await job.each(targets, async (index) => {

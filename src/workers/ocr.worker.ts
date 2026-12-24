@@ -6,20 +6,19 @@
 import Tesseract from 'tesseract.js';
 import { getModel } from '../core/storage';
 import { undoDeskew } from '../core/imageOps';
-import type { OcrLang, OcrPageResult, OcrWord } from '../types/workers';
+import type { OcrLanguage } from '../types/pdf';
+import type { OcrPageResult, OcrWord } from '../types/workers';
 
 let worker: Tesseract.Worker | null = null;
-let loadedLangs = '';
+let loaded: OcrLanguage | null = null;
 
-export async function startOcr(chosen: OcrLang[], onStatus: (text: string) => void): Promise<void> {
-  // English must lead: with Hindi first, Tesseract drops digits ("48213" came back as "4823").
-  const langs = [...chosen].sort();
-  const key = langs.join('+');
-  if (worker && loadedLangs === key) return;
+/** In 'eng+hin' English must lead: with Hindi first, Tesseract drops digits ("48213" came back as "4823"). */
+export async function startOcr(language: OcrLanguage, onStatus: (text: string) => void): Promise<void> {
+  if (worker && loaded === language) return;
   await stopOcr();
   onStatus('Loading language model');
   const data: { code: string; data: Uint8Array }[] = [];
-  for (const code of langs) data.push({ code, data: await getModel(`/tessdata/${code}.traineddata.gz`) });
+  for (const code of language.split('+')) data.push({ code, data: await getModel(`/tessdata/${code}.traineddata.gz`) });
   onStatus('Starting OCR engine');
   worker = await Tesseract.createWorker(data, Tesseract.OEM.LSTM_ONLY, {
     workerPath: '/tesseract/worker.min.js',
@@ -27,13 +26,13 @@ export async function startOcr(chosen: OcrLang[], onStatus: (text: string) => vo
     workerBlobURL: false,
     cacheMethod: 'none', // the model bytes above are already the cache
   });
-  loadedLangs = key;
+  loaded = language;
 }
 
 export async function stopOcr(): Promise<void> {
   const w = worker;
   worker = null;
-  loadedLangs = '';
+  loaded = null;
   await w?.terminate();
 }
 

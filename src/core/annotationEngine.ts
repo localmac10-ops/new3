@@ -1,5 +1,5 @@
-import type { HighlightObject, InkObject, NoteObject, PageRef, Rect, TextLine } from '../types/pdf';
-import { intersects, pageRotation, rectFromPoints, unionRects, type Point } from './coordinates';
+import type { AnnotationOverlay, PageDescriptor, PdfRect, TextLine } from '../types/pdf';
+import { intersects, pageRotation, unionRects, type Point } from './coordinates';
 import { newId } from '../store/documentStore';
 
 export const INK_TENSION = 6;
@@ -7,13 +7,13 @@ export const NOTE_SIZE = 20;
 export const HIGHLIGHT_COLORS = ['#FFE066', '#B2F2BB', '#A5D8FF', '#FFC9C9'];
 export const INK_COLORS = ['#E5283C', '#1C4ED8', '#111827', '#15803D'];
 
-/** Smooth path through points (Catmull-Rom as cubic Beziers). Flat x,y pairs in, SVG or PDF operators out. */
-export function inkPath(pts: number[], tension: number, format: 'svg' | 'pdf'): string {
+/** Smooth path through points (Catmull-Rom as cubic Beziers). SVG or PDF operators out. */
+export function inkPath(pts: Point[], tension: number, format: 'svg' | 'pdf'): string {
   const f = (n: number) => n.toFixed(2);
-  const n = pts.length / 2;
+  const n = pts.length;
   const P = (i: number) => {
-    const k = Math.min(Math.max(i, 0), n - 1) * 2;
-    return [pts[k], pts[k + 1]];
+    const { x, y } = pts[Math.min(Math.max(i, 0), n - 1)];
+    return [x, y];
   };
   const op = format === 'svg'
     ? (cmd: string, ...v: number[]) => `${{ m: 'M', l: 'L', c: 'C' }[cmd]}${v.map(f).join(' ')}`
@@ -42,19 +42,12 @@ export function thinPoints(points: Point[], min: number): Point[] {
   return out;
 }
 
-export function makeInk(page: PageRef, points: Point[], color: string, width: number): InkObject {
-  const xs = points.map((p) => p.x);
-  const ys = points.map((p) => p.y);
-  const pad = width / 2 + 1;
-  const box = rectFromPoints({ x: Math.min(...xs) - pad, y: Math.min(...ys) - pad }, { x: Math.max(...xs) + pad, y: Math.max(...ys) + pad });
-  return {
-    id: newId(), pageId: page.id, kind: 'ink', rot: pageRotation(page), rect: box, color, width,
-    strokes: [points.flatMap((p) => [p.x - box.x, p.y - box.y])],
-  };
+export function makeInk(page: PageDescriptor, points: Point[], colorHex: string, strokeWidthPt: number, opacity: number): AnnotationOverlay {
+  return { id: newId(), pageId: page.id, kind: 'ink', rot: pageRotation(page), points, colorHex, strokeWidthPt, opacity };
 }
 
 /** Snaps a drag to the text lines under it. Without text it marks the dragged area. */
-export function makeHighlight(page: PageRef, drag: Rect, lines: TextLine[], color: string): HighlightObject {
+export function makeHighlight(page: PageDescriptor, drag: PdfRect, lines: TextLine[], colorHex: string, opacity: number): AnnotationOverlay {
   const hits = lines.filter((l) => intersects(l.rect, drag));
   const vertical = (l: TextLine) => l.rot % 180 !== 0;
   const rects = hits.map((l) => {
@@ -62,18 +55,18 @@ export function makeHighlight(page: PageRef, drag: Rect, lines: TextLine[], colo
     if (hits.length > 1) return r; // several lines: take them whole
     if (vertical(l)) {
       const y = Math.max(r.y, drag.y);
-      return { ...r, y, h: Math.min(r.y + r.h, drag.y + drag.h) - y };
+      return { ...r, y, height: Math.min(r.y + r.height, drag.y + drag.height) - y };
     }
     const x = Math.max(r.x, drag.x);
-    return { ...r, x, w: Math.min(r.x + r.w, drag.x + drag.w) - x };
+    return { ...r, x, width: Math.min(r.x + r.width, drag.x + drag.width) - x };
   });
   const final = rects.length ? rects : [drag];
-  return { id: newId(), pageId: page.id, kind: 'highlight', rot: pageRotation(page), rect: unionRects(final), rects: final, color };
+  return { id: newId(), pageId: page.id, kind: 'highlight', rot: pageRotation(page), rect: unionRects(final), lineRects: final, colorHex, opacity };
 }
 
-export function makeNote(page: PageRef, at: Point, color: string): NoteObject {
+export function makeNote(page: PageDescriptor, at: Point, colorHex: string): AnnotationOverlay {
   return {
-    id: newId(), pageId: page.id, kind: 'note', rot: pageRotation(page), color, text: '',
-    rect: { x: at.x - NOTE_SIZE / 2, y: at.y - NOTE_SIZE / 2, w: NOTE_SIZE, h: NOTE_SIZE },
+    id: newId(), pageId: page.id, kind: 'note', rot: pageRotation(page), colorHex, opacity: 1, noteText: '',
+    rect: { x: at.x - NOTE_SIZE / 2, y: at.y - NOTE_SIZE / 2, width: NOTE_SIZE, height: NOTE_SIZE },
   };
 }

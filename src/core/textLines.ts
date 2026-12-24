@@ -1,4 +1,4 @@
-import type { FontKind, Rect, Rotation, TextLine } from '../types/pdf';
+import type { FontFamily, PdfRect, Rotation, TextLine } from '../types/pdf';
 import { normalizeRotation, unionRects } from './coordinates';
 
 export interface RawTextItem {
@@ -6,7 +6,7 @@ export interface RawTextItem {
   transform: number[];
   width: number;
   height: number;
-  font: FontKind;
+  fontFamily: FontFamily;
   bold: boolean;
   italic: boolean;
 }
@@ -15,15 +15,15 @@ const ASCENT = 0.82;
 const DESCENT = 0.22;
 
 /** Item box in PDF space for upright text in any of the four orientations. */
-function itemRect(it: RawTextItem, size: number, rot: Rotation): Rect {
+function itemRect(it: RawTextItem, size: number, rot: Rotation): PdfRect {
   const [x, y] = [it.transform[4], it.transform[5]];
   const up = size * ASCENT;
   const down = size * DESCENT;
   switch (rot) {
-    case 0: return { x, y: y - down, w: it.width, h: up + down };
-    case 90: return { x: x - up, y, w: up + down, h: it.width };
-    case 180: return { x: x - it.width, y: y - up, w: it.width, h: up + down };
-    case 270: return { x: x - down, y: y - it.width, w: up + down, h: it.width };
+    case 0: return { x, y: y - down, width: it.width, height: up + down };
+    case 90: return { x: x - up, y, width: up + down, height: it.width };
+    case 180: return { x: x - it.width, y: y - up, width: it.width, height: up + down };
+    case 270: return { x: x - down, y: y - it.width, width: up + down, height: it.width };
   }
 }
 
@@ -32,7 +32,7 @@ export function buildLines(items: RawTextItem[]): TextLine[] {
   interface Draft extends TextLine {
     base: number;
     end: number;
-    rects: Rect[];
+    rects: PdfRect[];
   }
   const lines: Draft[] = [];
   for (const it of items) {
@@ -63,7 +63,7 @@ export function buildLines(items: RawTextItem[]): TextLine[] {
       const rect = itemRect(it, size, rot);
       lines.push({
         text: it.str, rect, rects: [rect], rot, size, base, end: along + it.width,
-        font: it.font, bold: it.bold, italic: it.italic,
+        fontFamily: it.fontFamily, bold: it.bold, italic: it.italic,
       });
     }
   }
@@ -71,6 +71,6 @@ export function buildLines(items: RawTextItem[]): TextLine[] {
     .filter((l) => l.text.trim() !== '')
     .map((l) => ({
       text: l.text.trimEnd(), rect: unionRects(l.rects), rot: l.rot, size: l.size,
-      font: l.font, bold: l.bold, italic: l.italic,
+      fontFamily: l.fontFamily, bold: l.bold, italic: l.italic,
     }));
 }

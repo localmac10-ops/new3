@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import type { PageRef } from '../../types/pdf';
+import type { PageDescriptor } from '../../types/pdf';
 import { pageRotation } from '../../core/coordinates';
 import { disposeCanvas, isRenderCancelled } from '../../core/canvasPool';
 import { getPdfPage, startRender } from '../../core/pdfLoader';
@@ -10,7 +10,7 @@ import { FormLayer } from './FormLayer';
 import { Button } from '../ui';
 
 interface Props {
-  page: PageRef;
+  page: PageDescriptor;
   index: number;
   size: { w: number; h: number };
   /** CSS pixels per point. */

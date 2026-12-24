@@ -2,15 +2,11 @@
 import 'regenerator-runtime/runtime';
 import fontkit from '@pdf-lib/fontkit';
 import { StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
-import type { FontKind } from '../types/pdf';
+import type { FontFamily, InlineTextEdit } from '../types/pdf';
 import { getModel } from './storage';
 import type { Measure } from './textLayout';
 
-export interface FontStyle {
-  font: FontKind;
-  bold: boolean;
-  italic: boolean;
-}
+export type FontStyle = Pick<InlineTextEdit, 'fontFamily' | 'bold' | 'italic'>;
 type RunFont = 'std' | 'noto' | 'deva';
 export interface TextRun {
   text: string;
@@ -35,12 +31,13 @@ function fontFor(cp: number): RunFont {
   return 'noto';
 }
 
-/** Splits text so each piece uses one font. Spaces stay with the piece before them. */
-export function splitRuns(text: string): TextRun[] {
+/** Splits text so each piece uses one font. Spaces stay with the piece before them. Noto Sans also draws what the standard fonts could. */
+export function splitRuns(text: string, family: FontFamily = 'Helvetica'): TextRun[] {
   const runs: TextRun[] = [];
   for (const ch of text) {
     const last = runs[runs.length - 1];
-    const font = ch === ' ' && last ? last.font : fontFor(ch.codePointAt(0) as number);
+    const own = fontFor(ch.codePointAt(0) as number);
+    const font = ch === ' ' && last ? last.font : own === 'std' && family === 'NotoSans' ? 'noto' : own;
     if (last?.font === font) last.text += ch;
     else runs.push({ text: ch, font });
   }
@@ -49,11 +46,11 @@ export function splitRuns(text: string): TextRun[] {
 
 export const needsUnicodeFont = (text: string) => splitRuns(text).some((r) => r.font !== 'std');
 
-export function standardFontName({ font, bold, italic }: FontStyle): StandardFonts {
+export function standardFontName({ fontFamily: font, bold, italic }: FontStyle): StandardFonts {
   const i = (bold ? 1 : 0) + (italic ? 2 : 0);
   const S = StandardFonts;
-  if (font === 'serif') return [S.TimesRoman, S.TimesRomanBold, S.TimesRomanItalic, S.TimesRomanBoldItalic][i];
-  if (font === 'mono') return [S.Courier, S.CourierBold, S.CourierOblique, S.CourierBoldOblique][i];
+  if (font === 'TimesRoman') return [S.TimesRoman, S.TimesRomanBold, S.TimesRomanItalic, S.TimesRomanBoldItalic][i];
+  if (font === 'Courier') return [S.Courier, S.CourierBold, S.CourierOblique, S.CourierBoldOblique][i];
   return [S.Helvetica, S.HelveticaBold, S.HelveticaOblique, S.HelveticaBoldOblique][i];
 }
 
@@ -62,8 +59,8 @@ export function standardFontName({ font, bold, italic }: FontStyle): StandardFon
 const faces = new Map<string, Promise<void>>();
 
 /** Makes the bundled Noto fonts available to the preview, only when the text needs them. */
-export async function ensureScreenFonts(text: string): Promise<void> {
-  const kinds = new Set(splitRuns(text).map((r) => r.font));
+export async function ensureScreenFonts(text: string, family?: FontFamily): Promise<void> {
+  const kinds = new Set(splitRuns(text, family).map((r) => r.font));
   for (const kind of ['noto', 'deva'] as const) {
     if (!kinds.has(kind)) continue;
     let p = faces.get(kind);
@@ -99,7 +96,7 @@ export function screenMeasure(style: FontStyle): Measure {
   }
   const font = std;
   return (text, size) =>
-    splitRuns(text).reduce(
+    splitRuns(text, style.fontFamily).reduce(
       (w, r) => w + (r.font === 'std' ? font.widthOfTextAtSize(r.text, size) : measureNoto(r.text, r.font, size)),
       0,
     );
@@ -125,7 +122,7 @@ export class FontBook {
 
   /** One font for a whole string, as form fields need. Devanagari wins when scripts are mixed. */
   forValue(text: string, style: FontStyle): Promise<PDFFont> {
-    const kinds = new Set(splitRuns(text).map((r) => r.font));
+    const kinds = new Set(splitRuns(text, style.fontFamily).map((r) => r.font));
     return this.get(kinds.has('deva') ? 'deva' : kinds.has('noto') ? 'noto' : 'std', style);
   }
 
@@ -136,9 +133,9 @@ export class FontBook {
 }
 
 /** Characters none of the bundled fonts can draw. */
-export async function unsupportedChars(text: string): Promise<string[]> {
+export async function unsupportedChars(text: string, family?: FontFamily): Promise<string[]> {
   const missing = new Set<string>();
-  const runs = splitRuns(text).filter((r) => r.font !== 'std');
+  const runs = splitRuns(text, family).filter((r) => r.font !== 'std');
   for (const kind of new Set(runs.map((r) => r.font as 'noto' | 'deva'))) {
     const font = fontkit.create(await loadFont(NOTO[kind])) as unknown as { hasGlyphForCodePoint(cp: number): boolean };
     for (const r of runs) {

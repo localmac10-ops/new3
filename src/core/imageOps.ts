@@ -1,5 +1,5 @@
 /* Pure typed-array image math. Runs in imagePrep.worker.ts and in unit tests. */
-import type { ScanFilter } from '../types/workers';
+import type { AppliedFilter } from '../types/workers';
 
 type Bytes = Uint8Array | Uint8ClampedArray;
 
@@ -184,8 +184,8 @@ function adaptiveBw(gray: Uint8Array, w: number, h: number): Uint8Array {
   return out;
 }
 
-export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: ScanFilter): Uint8ClampedArray {
-  if (filter === 'color') {
+export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: AppliedFilter): Uint8ClampedArray {
+  if (filter === 'magic') {
     // Per-channel stretch: removes the lamp tint and makes the paper white.
     for (let c = 0; c < 3; c++) {
       const hist = new Uint32Array(256);
@@ -200,8 +200,7 @@ export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, f
     }
     return rgba;
   }
-  const gray = toGray(rgba);
-  const out = filter === 'bw' ? adaptiveBw(gray, w, h) : stretchContrast(gray);
+  const out = adaptiveBw(toGray(rgba), w, h);
   for (let i = 0, j = 0; j < out.length; i += 4, j++) {
     rgba[i] = rgba[i + 1] = rgba[i + 2] = out[j];
     rgba[i + 3] = 255;

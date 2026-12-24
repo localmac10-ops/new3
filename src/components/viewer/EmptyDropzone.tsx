@@ -3,6 +3,7 @@ import { Camera, FileStack, FolderOpen, Images, RotateCcw, ShieldCheck, Trash2, 
 import { TOOLS } from '../../tools';
 import { setTool } from '../../store/uiStore';
 import { installApp, pwaLabel, usePwa } from '../../store/pwaStore';
+import { livePages } from '../../core/docContent';
 import type { SavedSession } from '../../core/storage';
 import { Button, cx, IconButton } from '../ui';
 
@@ -37,7 +38,7 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
         </div>
         {recent.length > 0 && <RecentDrafts drafts={recent} onRestore={onRestore} onForget={onForget} />}
         <ul className="grid grid-cols-2 gap-x-6 border-t border-line/8 pt-4 md:grid-cols-5 md:pt-6">
-          {TOOLS.filter((t) => t.id !== 'view').map(({ id, label, icon: Icon, blurb }) => (
+          {TOOLS.filter((t) => t.id !== 'select').map(({ id, label, icon: Icon, blurb }) => (
             <li key={id}>
               <button type="button" className="group flex w-full items-start gap-3 rounded-lg py-3 text-left" onClick={() => {
                 setTool(id);
@@ -72,8 +73,10 @@ function Tile({ icon: Icon, label, hint, primary, onClick }: { icon: LucideIcon;
   );
 }
 
-const describe = (d: SavedSession) =>
-  `${d.content.pages.length} page${d.content.pages.length === 1 ? '' : 's'}, ${new Date(d.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+const describe = (d: SavedSession) => {
+  const n = livePages(d.content).length;
+  return `${n} page${n === 1 ? '' : 's'}, ${new Date(d.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`;
+};
 
 interface DraftActions {
   onRestore(d: SavedSession): void;

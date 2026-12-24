@@ -1,4 +1,4 @@
-import type { DocContent } from '../types/pdf';
+import type { DocContent, SavedSignature } from '../types/pdf';
 
 /* Schema shared with public/sw.js. */
 const DB_NAME = 'redline_db';
@@ -22,15 +22,6 @@ export interface SavedSession {
   dirty: boolean;
   /** Still true at the next start when the tab was closed or killed with the document open. */
   open: boolean;
-}
-
-export interface SavedSignature {
-  id: string;
-  kind: 'vector' | 'image';
-  data: string;
-  w: number;
-  h: number;
-  color: string;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -194,7 +185,8 @@ async function allSessions(): Promise<SavedSession[]> {
     };
     req.onerror = () => reject(req.error);
   });
-  return found.sort((x, y) => y.savedAt - x.savedAt);
+  // Drafts of an early build describe their edits in another shape and cannot be opened any more.
+  return found.filter((s) => Array.isArray(s.content?.textEdits)).sort((x, y) => y.savedAt - x.savedAt);
 }
 
 const blobKeysOf = (s: SavedSession) => Object.values(s.content.sources).map((src) => src.blobKey);
@@ -234,7 +226,9 @@ export async function takeSharedFiles(): Promise<File[]> {
 /* ---------- Signatures ---------- */
 
 export async function listSignatures(): Promise<SavedSignature[]> {
-  return (await idb('signatures', 'readonly', (s) => s.getAll()).catch(() => [])) as SavedSignature[];
+  const all = (await idb('signatures', 'readonly', (s) => s.getAll()).catch(() => [])) as SavedSignature[];
+  // Signatures saved by an early build have no date and another shape.
+  return all.filter((x) => x.createdAt).sort((a, b) => b.createdAt - a.createdAt);
 }
 export const saveSignature = (sig: SavedSignature) => idb('signatures', 'readwrite', (s) => s.put(sig, sig.id));
 export const deleteSignature = (id: string) => idb('signatures', 'readwrite', (s) => s.delete(id));

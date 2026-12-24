@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleCheck, CircleX, Download, PlayCircle, Share, SquarePlus, Trash2 } from 'lucide-react';
-import { setTierOverride, type TierOverride } from '../../core/deviceTier';
+import { setTierOverride } from '../../core/deviceTier';
+import type { TierOverride } from '../../types/pdf';
 import { clearModels, getBlob, getStorageEstimate, listDrafts, listModels, listSignatures } from '../../core/storage';
 import { docStore, referencedBlobKeys } from '../../store/documentStore';
 import { installApp, isStandalone, pwaLabel, usePwa } from '../../store/pwaStore';

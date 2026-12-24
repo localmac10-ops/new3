@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Trash2 } from 'lucide-react';
-import type { FieldObject } from '../../types/pdf';
-import { updateObject } from '../../store/documentStore';
+import type { FormFieldOverlay, SavedSignature, SignaturePlacement } from '../../types/pdf';
+import { SIGNATURE_VIEW } from '../../core/docContent';
+import { DATE_FORMAT, isoToPdfDate, pdfDateToIso } from '../../core/dateFormat';
+import { updateItems } from '../../store/documentStore';
 import { toast, uiStore, useUi, type FormMode } from '../../store/uiStore';
 import { attempt } from '../../store/session';
-import { deleteSignature, listSignatures, saveSignature, type SavedSignature } from '../../core/storage';
+import { deleteSignature, listSignatures, saveSignature } from '../../core/storage';
 import { photoSignature, strokeOutline, vectorSignature, type InkPoint } from '../../core/signatureEngine';
-import { Button, cx, Hint, inputClass, Labeled, Segmented, Swatches, Toggle } from '../ui';
+import { Button, cx, Hint, inputClass, Labeled, Segmented, Slider, Swatches, Toggle } from '../ui';
 import { DeleteSelected, useSelected } from './selection';
+
+const INKS = ['#111827', '#1E3A8A', '#E5283C'];
 
 /* ---------- Sign ---------- */
 
@@ -15,25 +19,37 @@ export function SignPanel() {
   const [saved, setSaved] = useState<SavedSignature[]>([]);
   const [color, setColor] = useState('#111827');
   const pending = useUi((s) => s.pendingSignature);
+  const placed = useSelected('signatures');
   const photo = useRef<HTMLInputElement>(null);
   useEffect(() => void listSignatures().then(setSaved), []);
 
   const keep = async (sig: SavedSignature) => {
-    setSaved((s) => [...s, sig]);
+    setSaved((s) => [sig, ...s]);
     uiStore.set({ pendingSignature: sig, selectedId: null });
     toast('Tap the page to place your signature.');
     await saveSignature(sig);
   };
+  const nextName = () => {
+    let n = saved.length + 1;
+    while (saved.some((s) => s.name === `Signature ${n}`)) n++;
+    return `Signature ${n}`;
+  };
+  const rename = (sig: SavedSignature, name: string) => {
+    const next = { ...sig, name };
+    setSaved(saved.map((s) => (s.id === sig.id ? next : s)));
+    void attempt(() => saveSignature(next));
+  };
   return (
     <>
-      <SignaturePad color={color} onDone={(s) => void attempt(() => keep(s))} />
-      <div className="flex items-center justify-between gap-2">
-        <Swatches label="Ink colour" colors={['#111827', '#1E3A8A', '#E5283C']} value={color} onChange={setColor} />
-        <Button icon={Camera} onClick={() => photo.current?.click()}>From photo</Button>
+      {placed && <PlacedSignature sig={placed} />}
+      <SignaturePad color={color} make={(strokes) => vectorSignature(strokes, color, nextName())} onDone={(s) => void attempt(() => keep(s))} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Swatches label="Ink colour" colors={INKS} value={color} onChange={setColor} />
+        <Button icon={Camera} className="whitespace-nowrap" onClick={() => photo.current?.click()}>From photo</Button>
         <input ref={photo} type="file" accept="image/*" hidden aria-label="Signature photo" onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file) void attempt(async () => keep(await photoSignature(file)));
+          if (file) void attempt(async () => keep(await photoSignature(file, nextName())));
         }} />
       </div>
       {saved.length > 0 && (
@@ -42,14 +58,16 @@ export function SignPanel() {
           <ul className="grid grid-cols-2 gap-2">
             {saved.map((s) => (
               <li key={s.id} className="relative">
-                <button type="button" aria-label="Use this signature" aria-pressed={pending?.id === s.id}
+                <button type="button" aria-label={`Use ${s.name}`} aria-pressed={pending?.id === s.id}
                   className={cx('flex h-20 w-full items-center justify-center rounded-lg bg-paper p-3', pending?.id === s.id && 'outline-2 outline-offset-2 outline-red-line')}
                   onClick={() => uiStore.set({ pendingSignature: s, selectedId: null })}>
                   {s.kind === 'vector'
-                    ? <svg viewBox={`0 0 ${s.w} ${s.h}`} className="size-full"><path d={s.data} fill={s.color} /></svg>
-                    : <img src={s.data} alt="" className="max-h-full max-w-full" />}
+                    ? <svg viewBox={`0 0 ${SIGNATURE_VIEW} ${SIGNATURE_VIEW / s.aspectRatio}`} className="size-full"><path d={s.svgPathData} fill={s.strokeColorHex} /></svg>
+                    : <img src={s.pngDataUrl} alt="" className="max-h-full max-w-full" />}
                 </button>
-                <button type="button" aria-label="Delete saved signature" className="absolute right-0 top-0 p-2.5 text-ink-500 hover:text-red-deep"
+                <input aria-label="Signature name" className="mt-1 min-h-9 w-full rounded-md bg-transparent px-1 text-[13px] text-fog-300 hover:bg-line/6 focus:bg-ink-950" value={s.name}
+                  onChange={(e) => rename(s, e.target.value)} />
+                <button type="button" aria-label={`Delete ${s.name}`} className="absolute right-0 top-0 p-2.5 text-ink-500 hover:text-red-deep"
                   onClick={() => {
                     if (pending?.id === s.id) uiStore.set({ pendingSignature: null });
                     setSaved(saved.filter((x) => x.id !== s.id));
@@ -65,7 +83,24 @@ export function SignPanel() {
   );
 }
 
-function SignaturePad({ color, onDone }: { color: string; onDone(s: SavedSignature): void }) {
+function PlacedSignature({ sig }: { sig: SignaturePlacement }) {
+  const set = (patch: Partial<SignaturePlacement>, key: string) =>
+    updateItems('Edit signature', [{ layer: 'signatures', item: { ...sig, ...patch } }], `signature:${sig.id}:${key}`);
+  return (
+    <div className="space-y-4 border-b border-line/6 pb-4" data-testid="placed-signature">
+      <p className="text-sm font-semibold">Signature on the page</p>
+      {sig.kind === 'vector' && (
+        <>
+          <Swatches label="Signature colour" colors={INKS} value={sig.strokeColorHex} onChange={(strokeColorHex) => set({ strokeColorHex }, 'color')} />
+          <Slider label="Bolder strokes" min={0} max={3} step={0.25} value={sig.strokeWidthPt} format={(v) => (v ? `+${v} pt` : 'As drawn')} onChange={(strokeWidthPt) => set({ strokeWidthPt }, 'width')} />
+        </>
+      )}
+      <DeleteSelected id={sig.id} />
+    </div>
+  );
+}
+
+function SignaturePad({ color, make, onDone }: { color: string; make(strokes: InkPoint[][]): SavedSignature | null; onDone(s: SavedSignature): void }) {
   const pad = useRef<SVGSVGElement>(null);
   const [strokes, setStrokes] = useState<InkPoint[][]>([]);
   const drawing = useRef(false);
@@ -94,14 +129,14 @@ function SignaturePad({ color, onDone }: { color: string; onDone(s: SavedSignatu
           onPointerUp={() => (drawing.current = false)}
           onPointerCancel={() => (drawing.current = false)}>
           <line x1="6%" x2="94%" y1={122} y2={122} stroke="#d8d3c6" pointerEvents="none" />
-          <path d={strokes.map(strokeOutline).join('')} fill={color} />
+          <path d={strokes.map((s) => strokeOutline(s)).join('')} fill={color} />
         </svg>
         {strokes.length === 0 && <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-ink-500">Sign here</span>}
       </div>
       <div className="mt-3 flex gap-2">
-        <Button className="flex-1" disabled={!strokes.length} onClick={() => setStrokes([])}>Clear</Button>
-        <Button tone="primary" icon={Check} className="flex-1" disabled={!strokes.length} onClick={() => {
-          const sig = vectorSignature(strokes, color);
+        <Button disabled={!strokes.length} onClick={() => setStrokes([])}>Clear</Button>
+        <Button tone="primary" icon={Check} className="flex-1 whitespace-nowrap" disabled={!strokes.length} onClick={() => {
+          const sig = make(strokes);
           if (!sig) return toast('That was too short. Try again.', 'error');
           setStrokes([]);
           onDone(sig);
@@ -115,12 +150,13 @@ function SignaturePad({ color, onDone }: { color: string; onDone(s: SavedSignatu
 
 export function FormsPanel() {
   const mode = useUi((s) => s.formMode);
-  const field = useSelected('field') as FieldObject | null;
-  const set = (patch: Partial<FieldObject>, key: string) => field && updateObject('Edit field', { ...field, ...patch }, `field:${field.id}:${key}`);
+  const field = useSelected('formFields');
+  const set = (patch: Partial<FormFieldOverlay>, key: string) => 
+    field && updateItems('Edit field', [{ layer: 'formFields', item: { ...field, ...patch } }], `field:${field.id}:${key}`);
   return (
     <>
       <Segmented<FormMode> label="Form mode" value={mode} onChange={(formMode) => uiStore.set({ formMode, selectedId: null })}
-        options={[{ value: 'fill', label: 'Fill' }, { value: 'text', label: 'Text' }, { value: 'checkbox', label: 'Check' }, { value: 'dropdown', label: 'List' }]} />
+        options={[{ value: 'fill', label: 'Fill' }, { value: 'text', label: 'Text' }, { value: 'checkbox', label: 'Check' }, { value: 'date', label: 'Date' }, { value: 'dropdown', label: 'List' }]} />
       {!field && <Hint>{mode === 'fill' ? 'Tap a field on the page and type.' : 'Drag a box where the new field should go, or tap for a standard size.'}</Hint>}
       {field && (
         <div className="space-y-4">
@@ -129,26 +165,33 @@ export function FormsPanel() {
           </Labeled>
           {field.fieldType === 'dropdown' && (
             <Labeled label="Choices, one per line">
-              <textarea rows={3} className={inputClass} value={field.options.join('\n')} onChange={(e) => set({ options: e.target.value.split('\n') }, 'options')} />
+              <textarea rows={3} className={inputClass} value={(field.options ?? []).join('\n')} onChange={(e) => set({ options: e.target.value.split('\n') }, 'options')} />
             </Labeled>
           )}
           {field.fieldType === 'checkbox'
-            ? <Toggle label="Checked" checked={field.value !== ''} onChange={(v) => set({ value: v ? 'On' : '' }, 'value')} />
+            ? <Toggle label="Checked" checked={field.value === true} onChange={(value) => set({ value }, 'value')} />
             : field.fieldType === 'dropdown'
               ? (
                 <Labeled label="Selected">
-                  <select className={inputClass} value={field.value} onChange={(e) => set({ value: e.target.value }, 'value')}>
+                  <select className={inputClass} value={String(field.value)} onChange={(e) => set({ value: e.target.value }, 'value')}>
                     <option value="">Nothing</option>
-                    {[...new Set(field.options.filter(Boolean))].map((o) => <option key={o}>{o}</option>)}
+                    {[...new Set((field.options ?? []).filter(Boolean))].map((o) => <option key={o}>{o}</option>)}
                   </select>
+                </Labeled>
+              )
+              : field.fieldType === 'date'
+              ? (
+                <Labeled label="Value">
+                  <input type="date" className={inputClass} value={pdfDateToIso(String(field.value), DATE_FORMAT) ?? ''} onChange={(e) => set({ value: isoToPdfDate(e.target.value, DATE_FORMAT) }, 'value')} />
                 </Labeled>
               )
               : (
                 <>
-                  <Labeled label="Value"><input className={inputClass} value={field.value} onChange={(e) => set({ value: e.target.value }, 'value')} /></Labeled>
-                  <Toggle label="Several lines" checked={field.multiline} onChange={(multiline) => set({ multiline }, 'multi')} />
+                  <Labeled label="Value"><input className={inputClass} value={String(field.value)} onChange={(e) => set({ value: e.target.value }, 'value')} /></Labeled>
+                  <Toggle label="Several lines" checked={field.multiline ?? false} onChange={(multiline) => set({ multiline }, 'multi')} />
                 </>
               )}
+          <Toggle label="Required" hint="PDF readers ask for it before sending the form" checked={field.required ?? false} onChange={(required) => set({ required }, 'required')} />
           <DeleteSelected id={field.id} />
         </div>
       )}

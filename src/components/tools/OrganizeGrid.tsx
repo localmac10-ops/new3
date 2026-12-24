@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, GripVertical } from 'lucide-react';
-import { setPages, useDoc } from '../../store/documentStore';
+import { reorderPages, usePages } from '../../store/documentStore';
 import { organizeStore, useOrganize } from '../../store/organizeStore';
 import { movePages } from '../../core/pageOrder';
 import { Thumb } from '../viewer/Thumb';
 import { cx } from '../ui';
 
 export function OrganizeGrid() {
-  const pages = useDoc((s) => s.content?.pages) ?? [];
+  const pages = usePages();
   const selected = useOrganize((s) => s.selected);
   const [drag, setDrag] = useState<{ id: string; to: number } | null>(null);
   const grid = useRef<HTMLUListElement>(null);
@@ -37,7 +37,7 @@ export function OrganizeGrid() {
     const ids = selected.has(drag.id) ? selected : new Set([drag.id]);
     const next = movePages(pages, ids, drag.to);
     setDrag(null);
-    if (next.some((p, i) => p !== pages[i])) setPages('Move pages', next);
+    if (next.some((p, i) => p !== pages[i])) reorderPages('Move pages', next);
   };
 
   return (

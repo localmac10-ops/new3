@@ -1,27 +1,8 @@
-export type Tier = 'eco' | 'standard';
-export type TierOverride = 'auto' | Tier;
+import type { DeviceTier, HardwareProfile, TierOverride } from '../types/pdf';
 
-export interface DeviceSignals {
-  deviceMemoryGb: number | null;
-  cpuCores: number;
-  saveData: boolean;
-  isIOSSafari: boolean;
-  supportsOffscreenCanvas: boolean;
-  prefersReducedMotion: boolean;
-}
-
-export interface HardwareProfile extends DeviceSignals {
-  tier: Tier;
-  override: TierOverride;
-  maxLiveCanvases: number;
-  maxViewportDpr: number;
-  maxCanvasPixels: number;
-  defaultRedactionDpi: number;
-  defaultOcrDpi: number;
-  thumbnailWidthPx: number;
-  recommendedBatchSize: number;
-  disableHeavyVisualEffects: boolean;
-}
+export type DeviceSignals = Pick<
+  HardwareProfile, 'deviceMemoryGb' | 'cpuCores' | 'saveData' | 'isIOSSafari' | 'supportsOffscreenCanvas' | 'prefersReducedMotion'
+>;
 
 const OVERRIDE_KEY = 'redline_tier_override';
 
@@ -38,7 +19,7 @@ export function probeDevice(): DeviceSignals {
   };
 }
 
-export function pickTier(s: DeviceSignals): Tier {
+export function pickTier(s: DeviceSignals): DeviceTier {
   const lowMemory = s.deviceMemoryGb !== null && s.deviceMemoryGb <= 4;
   return lowMemory || s.cpuCores <= 4 || s.isIOSSafari || s.saveData ? 'eco' : 'standard';
 }

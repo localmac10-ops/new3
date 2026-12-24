@@ -15,12 +15,12 @@ export function ToolPanel({ tool }: { tool: ToolId }) {
 
 function panel(tool: ToolId) {
   switch (tool) {
-    case 'view': return <Hint>Pick a tool to change this document. Form fields on the page can be filled in right away.</Hint>;
-    case 'organize': return <OrganizerPanel />;
+    case 'select': return <Hint>Pick a tool to change this document. Form fields on the page can be filled in right away.</Hint>;
+    case 'pages': return <OrganizerPanel />;
     case 'text': return <TextPanel />;
     case 'annotate': return <AnnotatePanel />;
     case 'sign': return <SignPanel />;
-    case 'forms': return <FormsPanel />;
+    case 'form': return <FormsPanel />;
     case 'stamp': return <StampPanel />;
     case 'redact': return <RedactPanel />;
     case 'ocr': return <OcrPanel />;

@@ -1,5 +1,5 @@
 import { Download, FolderOpen, House, Leaf, Redo2, Settings, Undo2, WifiOff } from 'lucide-react';
-import { redo, undo, useDoc } from '../../store/documentStore';
+import { redo, undo, useDoc, usePages } from '../../store/documentStore';
 import { toast, uiStore, useUi } from '../../store/uiStore';
 import { usePwa } from '../../store/pwaStore';
 import { useProfile } from '../hooks';
@@ -20,7 +20,7 @@ export function TopBar({ onOpen, onHome }: { onOpen(): void; onHome(): void }) {
   const open = useDoc((s) => s.content !== null);
   const canUndo = useDoc((s) => s.undo.length > 0);
   const canRedo = useDoc((s) => s.redo.length > 0);
-  const pages = useDoc((s) => s.content?.pages.length ?? 0);
+  const pages = usePages().length;
   const current = useUi((s) => s.currentPage);
   const online = usePwa((s) => s.online);
   const { tier } = useProfile();

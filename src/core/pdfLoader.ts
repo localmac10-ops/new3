@@ -1,11 +1,12 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import type { FontKind, FormField, PageRef, Rect, SourceMeta, TextLine, ViewBox } from '../types/pdf';
+import type { FontFamily, FormField, PageDescriptor, PdfRect, SourceMeta, TextLine, ViewBox } from '../types/pdf';
 import { docStore, newId } from '../store/documentStore';
 import { getBytes, putBlob } from './storage';
 import { clampCanvasSize, getProfile } from './deviceTier';
 import { normalizeRotation, pageRotation } from './coordinates';
+import { isPlainDateFormat } from './dateFormat';
 import { disposeCanvas } from './canvasPool';
 import { buildLines, type RawTextItem } from './textLines';
 import { walkGlyphs, type Glyph, type OpCodes } from './glyphs';
@@ -58,15 +59,19 @@ export async function closePdfjs(doc: PDFDocumentProxy): Promise<void> {
   await doc.loadingTask.destroy();
 }
 
-async function describePages(doc: PDFDocumentProxy, sourceId: string): Promise<PageRef[]> {
-  const pages: PageRef[] = [];
+async function describePages(doc: PDFDocumentProxy, sourceId: string): Promise<PageDescriptor[]> {
+  const pages: PageDescriptor[] = [];
   for (let i = 0; i < doc.numPages; i++) {
     const p = await doc.getPage(i + 1);
+    const view = [...p.view] as ViewBox;
     pages.push({
       id: newId(),
-      sourceId,
-      sourceIndex: i,
-      view: [...p.view] as ViewBox,
+      sourceDocId: sourceId,
+      sourcePageIndex: i,
+      view,
+      widthPt: view[2] - view[0],
+      heightPt: view[3] - view[1],
+      deleted: false,
       userUnit: p.userUnit || 1,
       baseRotation: normalizeRotation(p.rotate),
       rotation: 0,
@@ -77,7 +82,6 @@ async function describePages(doc: PDFDocumentProxy, sourceId: string): Promise<P
 
 export interface LoadedSource {
   source: SourceMeta;
-  pages: PageRef[];
   /** True when password protection was removed on the way in. */
   unlocked: boolean;
 }
@@ -131,7 +135,7 @@ export async function importPdf(bytes: Uint8Array, name: string, ask?: AskPasswo
   }
   openDocs.set(id, Promise.resolve(doc));
   const pages = await describePages(doc, id);
-  return { source: { id, name, size, pageCount: doc.numPages, blobKey }, pages, unlocked };
+  return { source: { id, name, size, pages, blobKey }, unlocked };
 }
 
 export function getSourceDoc(sourceId: string): Promise<PDFDocumentProxy> {
@@ -148,7 +152,7 @@ export function getSourceDoc(sourceId: string): Promise<PDFDocumentProxy> {
 
 /** Closes pdf.js documents no page uses any more. */
 export async function releaseUnusedDocs(): Promise<void> {
-  const used = new Set(docStore.get().content?.pages.map((p) => p.sourceId) ?? []);
+  const used = new Set(docStore.get().content?.pages.map((p) => p.sourceDocId) ?? []);
   for (const [id, p] of [...openDocs]) {
     if (used.has(id)) continue;
     openDocs.delete(id);
@@ -157,8 +161,8 @@ export async function releaseUnusedDocs(): Promise<void> {
   }
 }
 
-export async function getPdfPage(page: PageRef): Promise<PDFPageProxy> {
-  return (await getSourceDoc(page.sourceId)).getPage(page.sourceIndex + 1);
+export async function getPdfPage(page: PageDescriptor): Promise<PDFPageProxy> {
+  return (await getSourceDoc(page.sourceDocId)).getPage(page.sourcePageIndex + 1);
 }
 
 /* ---------- Rendering ---------- */
@@ -216,7 +220,7 @@ export function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: 
 }
 
 /** Renders one page straight to an encoded image and frees the canvas. */
-export async function renderPageBlob(page: PageRef, scale: number, type = 'image/jpeg', quality = 0.8): Promise<Blob> {
+export async function renderPageBlob(page: PageDescriptor, scale: number, type = 'image/jpeg', quality = 0.8): Promise<Blob> {
   const { canvas } = await renderPage(await getPdfPage(page), { scale, rotation: pageRotation(page) });
   try {
     return await canvasToBlob(canvas, type, quality);
@@ -230,7 +234,7 @@ export async function renderPageBlob(page: PageRef, scale: number, type = 'image
 const textCache = new Map<string, TextLine[]>();
 const TEXT_CACHE_PAGES = 16;
 
-function fontTraits(p: PDFPageProxy, fontName: string, family: string): { font: FontKind; bold: boolean; italic: boolean } {
+function fontTraits(p: PDFPageProxy, fontName: string, family: string): { fontFamily: FontFamily; bold: boolean; italic: boolean } {
   let name = '';
   try {
     if (p.commonObjs.has(fontName)) name = (p.commonObjs.get(fontName) as { name?: string }).name ?? '';
@@ -239,7 +243,7 @@ function fontTraits(p: PDFPageProxy, fontName: string, family: string): { font: 
   }
   const mono = /mono|courier|consol/i.test(name) || family === 'monospace';
   const serif = /times|georgia|garamond|roman|cambria|palatino|minion/i.test(name) || family === 'serif';
-  return { font: mono ? 'mono' : serif ? 'serif' : 'sans', bold: /bold|black|heavy|semibold/i.test(name), italic: /italic|oblique/i.test(name) };
+  return { fontFamily: mono ? 'Courier' : serif ? 'TimesRoman' : 'Helvetica', bold: /bold|black|heavy|semibold/i.test(name), italic: /italic|oblique/i.test(name) };
 }
 
 export async function linesOfPdfPage(p: PDFPageProxy): Promise<TextLine[]> {
@@ -260,7 +264,7 @@ export async function linesOfPdfPage(p: PDFPageProxy): Promise<TextLine[]> {
 }
 
 /** Exact position of every character on a page. */
-export async function getGlyphs(page: PageRef): Promise<Glyph[]> {
+export async function getGlyphs(page: PageDescriptor): Promise<Glyph[]> {
   return glyphsOfPdfPage(await getPdfPage(page));
 }
 
@@ -272,8 +276,8 @@ export async function glyphsOfPdfPage(page: PDFPageProxy): Promise<Glyph[]> {
   });
 }
 
-export async function getTextLines(page: PageRef): Promise<TextLine[]> {
-  const key = `${page.sourceId}:${page.sourceIndex}`;
+export async function getTextLines(page: PageDescriptor): Promise<TextLine[]> {
+  const key = `${page.sourceDocId}:${page.sourcePageIndex}`;
   const hit = textCache.get(key);
   if (hit) return hit;
   const lines = await linesOfPdfPage(await getPdfPage(page));
@@ -298,23 +302,30 @@ interface RawWidget {
   multiLine?: boolean;
   readOnly?: boolean;
   hidden?: boolean;
+  required?: boolean;
+  datetimeFormat?: string;
+  datetimeType?: string;
   maxLen?: number | null;
 }
 
-export async function getFormFields(page: PageRef): Promise<FormField[]> {
-  const p = await getPdfPage(page);
+export async function getFormFields(page: PageDescriptor): Promise<FormField[]> {
+  return formFieldsOfPdfPage(await getPdfPage(page));
+}
+
+export async function formFieldsOfPdfPage(p: PDFPageProxy): Promise<FormField[]> {
   const annots = (await p.getAnnotations()) as RawWidget[];
   const fields: FormField[] = [];
   for (const a of annots) {
     if (a.subtype !== 'Widget' || !a.fieldName || a.hidden) continue;
-    const type = a.fieldType === 'Tx' ? 'text'
+    const dateFormat = a.datetimeType === 'date' && a.datetimeFormat && isPlainDateFormat(a.datetimeFormat) ? a.datetimeFormat : null;
+    const type = a.fieldType === 'Tx' ? (dateFormat ? 'date' : 'text')
       : a.checkBox ? 'checkbox'
       : a.radioButton ? 'radio'
       : a.fieldType === 'Ch' ? 'dropdown'
       : null;
     if (!type) continue;
     const [x0, y0, x1, y1] = a.rect;
-    const rect: Rect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    const rect: PdfRect = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
     const raw = Array.isArray(a.fieldValue) ? a.fieldValue[0] : a.fieldValue;
     fields.push({
       name: a.fieldName,
@@ -325,6 +336,8 @@ export async function getFormFields(page: PageRef): Promise<FormField[]> {
       options: (a.options ?? []).map((o) => ({ value: o.exportValue, label: o.displayValue })),
       multiline: Boolean(a.multiLine),
       readOnly: Boolean(a.readOnly),
+      required: Boolean(a.required),
+      dateFormat,
       maxLen: a.maxLen ?? 0,
     });
   }

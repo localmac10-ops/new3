@@ -1,40 +1,71 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { NoteObject } from '../types/pdf';
+import type { AnnotationOverlay, DocContent, FormFieldOverlay, InlineTextEdit, OperationDelta, Placed, SignaturePlacement } from '../types/pdf';
 import {
-  addObjects, commit, docStore, openContent, redo, referencedBlobKeys, removeObjects, setFormValue, setPages, setStamps, undo, updateObject,
+  addItems, applyDelta, commit, commitRedactions, docStore, fillField, openContent, redo, referencedBlobKeys, registerSource, removeItems, reorderPages,
+  setStamps, undo, updateItems, withUsedSources,
 } from '../store/documentStore';
-import { DEFAULT_WATERMARK } from '../core/stampLayout';
+import { livePages, NO_STAMPS, placedItems } from '../core/docContent';
+import { deleteDeltas, duplicateDeltas, rotateDeltas } from '../core/pageOrder';
 import { CanvasPool } from '../core/canvasPool';
 import { buildProfile, clampCanvasSize, pickTier, type DeviceSignals } from '../core/deviceTier';
-import { contentFor, pageRef } from './helpers';
+import { contentFor, pageRef, sourceFor } from './helpers';
 
-const note = (id: string, text = id): NoteObject => ({ id, pageId: 'p1', kind: 'note', rect: { x: 0, y: 0, w: 20, h: 20 }, rot: 0, text, color: '#FFE066' });
+const base = { pageId: 'p1', rot: 0 as const, rect: { x: 0, y: 0, width: 20, height: 20 } };
+const noteItem = (id: string, noteText = id): AnnotationOverlay => ({ ...base, id, kind: 'note', noteText, colorHex: '#FFE066', opacity: 1 });
+const note = (id: string, text?: string): Placed => ({ layer: 'annotations', item: noteItem(id, text) });
+const text = (newText: string): InlineTextEdit => ({
+  ...base, id: 't1', originalText: 'Old', newText, isNewBlock: false, fontFamily: 'Helvetica', bold: false, italic: false, fontSizePt: 12, fittedSizePt: 12,
+  lines: [newText], lineHeightMultiplier: 1.2, autoExpandHeight: true, textColorHex: '#111827', sampledBgHex: '#FFFFFF',
+});
+const sign = (strokeColorHex: string): SignaturePlacement => ({ ...base, id: 's1', signatureId: 'x', kind: 'vector', svgPathData: 'M0 0Z', strokeColorHex, strokeWidthPt: 0 });
+const field = (id: string, value: string | boolean): FormFieldOverlay => ({ ...base, id, name: id, fieldType: 'text', value, fromExistingPdf: true });
 const now = () => docStore.get();
-const ids = () => now().content?.objects.map((o) => o.id);
+const content = () => now().content as DocContent;
+const ids = () => content().annotations.map((o) => o.id);
 
-beforeEach(() => openContent('test', contentFor({ a: 2 }, [pageRef(), pageRef({ id: 'p2', sourceIndex: 1 })])));
+beforeEach(() => openContent('test', contentFor({ a: 2 }, [pageRef(), pageRef({ id: 'p2', sourcePageIndex: 1 })])));
 
 describe('undo and redo', () => {
   it('walks back through every kind of edit to the exact start state, then forward again', () => {
-    const start = now().content;
-    addObjects('Add', [note('n1'), note('n2'), note('n3')]);
-    updateObject('Edit', note('n2', 'changed'));
-    removeObjects('Delete', ['n1', 'n3']);
-    setFormValue('a:Name', 'Asha');
-    setStamps('Stamp', { watermark: DEFAULT_WATERMARK });
-    setPages('Pages', [...(start?.pages ?? [])].reverse());
-    const end = now().content;
-    let steps = 0;
-    while (undo()) steps++;
-    expect(steps).toBe(6);
-    expect(now().content).toEqual({ ...start, formValues: {} });
+    const start = content();
+    registerSource(sourceFor('b', 1));
+    const edits: (() => void)[] = [
+      () => addItems('Add', [note('n1'), note('n2'), note('n3')]),
+      () => updateItems('Edit', [note('n2', 'changed')]),
+      () => removeItems('Delete', ['n1', 'n3']),
+      () => addItems('Text', [{ layer: 'textEdits', item: text('New') }]),
+      () => updateItems('Text', [{ layer: 'textEdits', item: text('Newer') }]),
+      () => addItems('Sign', [{ layer: 'signatures', item: sign('#111827') }]),
+      () => updateItems('Sign', [{ layer: 'signatures', item: sign('#E5283C') }]),
+      () => addItems('Mark', [{ layer: 'redactions', item: { ...base, id: 'r1', fillColor: '#FFFFFF' } }]),
+      () => fillField(field('a:Name', 'Asha')),
+      () => removeItems('Delete', ['a:Name', 't1']),
+      () => setStamps('Stamp', { watermarkText: 'DRAFT' }),
+      () => commit('Rotate', rotateDeltas(new Set(['p1']), -90)),
+      () => commit('Duplicate', duplicateDeltas(content().pages, new Set(['p1', 'p2']))),
+      () => reorderPages('Move', [...livePages(content())].reverse()),
+      () => commit('Delete', deleteDeltas(new Set(['p2']))),
+      () => commit('Add pages', [{ kind: 'APPEND_PAGES', pages: content().sources.b.pages }]),
+      () => commit('Compress', [{ kind: 'REPLACE_SOURCE', newSourceDocId: 'b' }]),
+    ];
+    const states = [content()];
+    for (const edit of edits) {
+      edit();
+      states.push(content());
+    }
+    for (let i = edits.length - 1; i >= 0; i--) {
+      expect(undo()).not.toBeNull();
+      expect(now().content).toEqual(states[i]);
+    }
+    expect(undo()).toBeNull();
+    expect({ ...content(), sources: start.sources }).toEqual(start);
     while (redo());
-    expect(now().content).toEqual(end);
+    expect(now().content).toEqual(states[edits.length]);
   });
 
-  it('puts deleted objects back in their old stacking order', () => {
-    addObjects('Add', ['a', 'b', 'c', 'd'].map((i) => note(i)));
-    removeObjects('Delete', ['b', 'd']);
+  it('puts deleted items back in their old stacking order', () => {
+    addItems('Add', ['a', 'b', 'c', 'd'].map((i) => note(i)));
+    removeItems('Delete', ['b', 'd']);
     expect(ids()).toEqual(['a', 'c']);
     undo();
     expect(ids()).toEqual(['a', 'b', 'c', 'd']);
@@ -42,37 +73,84 @@ describe('undo and redo', () => {
 
   it('merges fast typing into one step but not separate edits', () => {
     vi.useFakeTimers();
-    addObjects('Add', [note('n1', '')]);
-    for (const t of ['H', 'He', 'Hey']) updateObject('Type', note('n1', t), 'note:n1');
+    addItems('Add', [{ layer: 'textEdits', item: text('') }]);
+    const type = (t: string) => updateItems('Type', [{ layer: 'textEdits', item: text(t) }], 'text:t1');
+    for (const t of ['H', 'He', 'Hey']) type(t);
+    // The merged step still says what was there before the first letter.
+    expect(now().undo[1].deltas).toMatchObject([{ kind: 'UPDATE_TEXT_EDIT', prev: { newText: '' }, next: { newText: 'Hey' } }]);
     vi.advanceTimersByTime(5000);
-    updateObject('Type', note('n1', 'Hey you'), 'note:n1');
+    type('Hey you');
     vi.useRealTimers();
     expect(now().undo).toHaveLength(3);
     undo();
     undo();
-    expect(now().content?.objects[0]).toMatchObject({ text: '' });
+    expect(content().textEdits[0].newText).toBe('');
   });
 
   it('remembers the last 100 steps and drops older ones', () => {
-    for (let i = 0; i < 130; i++) setFormValue(`f${i}`, 'x');
-    expect(docStore.get().undo).toHaveLength(100);
+    for (let i = 0; i < 130; i++) fillField(field(`a:f${i}`, 'x'));
+    expect(now().undo).toHaveLength(100);
     while (undo());
-    expect(Object.keys(docStore.get().content!.formValues)).toHaveLength(30);
+    expect(content().formFields).toHaveLength(30);
   });
 
   it('drops the redo branch after a new edit', () => {
-    addObjects('Add', [note('n1')]);
+    addItems('Add', [note('n1')]);
     undo();
-    addObjects('Add', [note('n2')]);
+    addItems('Add', [note('n2')]);
     expect(redo()).toBeNull();
     expect(ids()).toEqual(['n2']);
   });
 
-  it('keeps only references to PDF bytes in history', () => {
-    const before = now().content as NonNullable<ReturnType<typeof now>['content']>;
-    commit('Compress', [{ t: 'base', before, after: contentFor({ b: 2 }, before.pages) }]);
-    expect(JSON.stringify(now().undo).length).toBeLessThan(2000);
+  it('stores one small delta per step, never the document or PDF bytes', () => {
+    registerSource(sourceFor('b', 400));
+    commit('Compress', [{ kind: 'REPLACE_SOURCE', newSourceDocId: 'b' }]);
+    fillField(field('b:Name', 'Asha'));
+    expect(JSON.stringify(now().undo).length).toBeLessThan(600);
     expect([...referencedBlobKeys()].sort()).toEqual(['a', 'b']);
+  });
+
+  it('keeps only files that are still in use when saving a draft', () => {
+    registerSource(sourceFor('b', 1));
+    registerSource(sourceFor('c', 1));
+    commit('Add pages', [{ kind: 'APPEND_PAGES', pages: content().sources.b.pages }]);
+    expect(Object.keys(withUsedSources(content()).sources)).toEqual(['a', 'b']);
+  });
+
+  it('leaves no way back after a redaction', () => {
+    addItems('Mark', [{ layer: 'redactions', item: { ...base, id: 'r1', fillColor: '#000000', matchedText: 'Secret' } }]);
+    commitRedactions(sourceFor('clean', 2), ['r1'], {
+      passed: true, auditedAt: 1, pagesAudited: 2, leakedSnippets: [], rasterDpiUsed: 200, metadataStripped: true, checks: [], elsewhere: [],
+    });
+    expect([undo(), redo()]).toEqual([null, null]);
+    expect(JSON.stringify(now())).not.toContain('Secret');
+    expect([...referencedBlobKeys()]).toEqual(['clean']);
+  });
+});
+
+describe('document content', () => {
+  it('hides deleted pages but keeps them for undo', () => {
+    commit('Delete', deleteDeltas(new Set(['p1'])));
+    expect(content().pages).toHaveLength(2);
+    expect(livePages(content()).map((p) => p.id)).toEqual(['p2']);
+    expect(livePages(content())).toBe(livePages(content()));
+    // Moving the rest never brings a deleted page back.
+    reorderPages('Move', livePages(content()));
+    expect(content().pages.map((p) => [p.id, p.deleted])).toEqual([['p2', false], ['p1', true]]);
+  });
+
+  it('paints redactions last and leaves answers to the form itself', () => {
+    addItems('Mark', [{ layer: 'redactions', item: { ...base, id: 'r1', fillColor: '#000000' } }]);
+    addItems('Text', [{ layer: 'textEdits', item: text('x') }, note('n1')]);
+    fillField(field('a:Name', 'Asha'));
+    expect(placedItems(content()).map((p) => p.item.id)).toEqual(['t1', 'n1', 'r1']);
+  });
+
+  it('updates a field in place instead of adding it twice', () => {
+    const put = (value: string): OperationDelta => ({ kind: 'UPSERT_FORM_FIELD', item: field('f', value) });
+    const c = [put('1'), put('2')].reduce(applyDelta, contentFor({ a: 1 }, [pageRef()]));
+    expect(c.formFields).toMatchObject([{ value: '2' }]);
+    expect(c.stamps).toBe(NO_STAMPS);
   });
 });
 

@@ -262,17 +262,29 @@ test('adds new text that wraps', async ({ page }) => {
   await page.mouse.click(p.x, p.y);
   await page.getByRole('textbox', { name: 'Text' }).fill('Received with thanks on Monday morning by the front desk');
   await expect(page.locator('[data-object="text"]')).toContainText('front desk');
+  const block = page.locator('[data-object="text"] rect').first(); // without the selection handles
+  const tall = (await block.boundingBox())!.height;
+  await page.getByRole('slider', { name: /^Line spacing/ }).fill('2');
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeGreaterThan(tall * 1.4);
+  await page.getByLabel('Font').selectOption('Noto Sans');
+  await expect(page.getByRole('button', { name: 'Bold' })).toBeDisabled();
   expect((await readPdf(await savePdf(page))).pages[0].text.replace(/\s+/g, ' ')).toContain('Received with thanks');
 });
 
 test('highlights, draws and leaves a note as standard annotations', async ({ page }) => {
   await openApp(page, await letterPdf());
   await tool(page, 'Mark up');
+  await page.getByRole('slider', { name: /^Opacity/ }).fill('0.5');
   await drag(page, await at(page, 0, 65, 140), await at(page, 0, 250, 166));
   await expect(page.locator('[data-object="highlight"]')).toHaveCount(1);
   await page.getByRole('radio', { name: 'Pen' }).click();
   await drag(page, await at(page, 0, 300, 60), await at(page, 0, 420, 110));
   await expect(page.locator('[data-object="ink"]')).toHaveCount(1);
+  await page.getByRole('radio', { name: 'Move' }).click();
+  const ink = page.locator('[data-object="ink"] path').first(); // without the selection handles
+  const from = (await ink.boundingBox())!;
+  await drag(page, await at(page, 0, 360, 85), await at(page, 0, 360, 115));
+  expect((await ink.boundingBox())!.y).toBeGreaterThan(from.y + 10);
   await page.getByRole('radio', { name: 'Note' }).click();
   const n = await at(page, 0, 500, 100);
   await page.mouse.click(n.x, n.y);
@@ -298,8 +310,20 @@ test('signs by drawing, moves the signature and keeps it for next time', async (
   await drag(page, p, { x: p.x - 60, y: p.y + 20 });
   const after = await sig.boundingBox();
   expect((after?.x ?? 0) - (before?.x ?? 0)).toBeLessThan(-40);
-  await expect(page.getByRole('button', { name: 'Use this signature' })).toHaveCount(1);
+
+  // The placed copy changes on its own, the saved one keeps its look and gets a name.
+  await page.getByRole('slider', { name: /^Bolder strokes/ }).fill('2');
+  await expect(sig.locator('path').first()).toHaveAttribute('stroke', '#111827');
+  await page.getByRole('textbox', { name: 'Signature name' }).fill('Work');
+  await expect(page.getByRole('button', { name: 'Use Work' })).toHaveCount(1);
   expect((await savePdf(page)).length).toBeGreaterThan(1000);
+  // Closing the dialog goes back one history entry. A reload before that ends would be cancelled by the browser.
+  await expect.poll(() => page.evaluate(() => Boolean(history.state?.redlineLayer) === Boolean(document.querySelector('[data-snap]')))).toBe(true);
+  await page.reload();
+  await page.getByTestId('file-input').setInputFiles(await letterPdf());
+  await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
+  await tool(page, 'Sign');
+  await expect(page.getByRole('button', { name: 'Use Work' })).toHaveCount(1);
 });
 
 test('cuts a signature out of a photo', async ({ page }) => {
@@ -307,7 +331,7 @@ test('cuts a signature out of a photo', async ({ page }) => {
   await openApp(page, await letterPdf());
   await tool(page, 'Sign');
   await page.getByLabel('Signature photo').setInputFiles({ name: 'sig.jpg', mimeType: 'image/jpeg', buffer: photo });
-  await expect(page.getByRole('button', { name: 'Use this signature' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Use Signature 1' })).toHaveCount(1);
   const p = await at(page, 0, 300, 180);
   await page.mouse.click(p.x, p.y);
   await expect(page.locator('[data-object="image"]')).toHaveCount(1);
@@ -324,11 +348,23 @@ test('fills existing fields, adds a new one and flattens', async ({ page }) => {
   await drag(page, await at(page, 0, 330, 130), await at(page, 0, 520, 155));
   await page.getByRole('textbox', { name: 'Field name' }).fill('landlord');
   await page.getByRole('textbox', { name: 'Value' }).fill('Rohan Mehta');
-  const live = (await readPdf(await savePdf(page))).pages[0].annotations.filter((a) => a.subtype === 'Widget');
-  expect(Object.fromEntries(live.map((a) => [a.fieldName, String(a.fieldValue)]))).toEqual({ tenant: 'Asha Verma', agree: 'Yes', city: 'Mumbai', landlord: 'Rohan Mehta' });
+  await page.getByText('Required', { exact: true }).click();
+  await page.getByRole('radio', { name: 'Date' }).click();
+  await drag(page, await at(page, 0, 330, 170), await at(page, 0, 450, 195));
+  await page.getByRole('textbox', { name: 'Field name' }).fill('start');
+  await page.getByLabel('Value').fill('2026-02-07');
+  const saved = await savePdf(page);
+  const live = (await readPdf(saved)).pages[0].annotations.filter((a) => a.subtype === 'Widget');
+  expect(Object.fromEntries(live.map((a) => [a.fieldName, String(a.fieldValue)]))).toEqual({ tenant: 'Asha Verma', agree: 'Yes', city: 'Mumbai', landlord: 'Rohan Mehta', start: '07/02/2026' });
+  expect(live.filter((a) => a.required).map((a) => a.fieldName)).toEqual(['landlord']);
   const flat = (await readPdf(await savePdf(page, ['Flatten form fields']))).pages[0];
   expect(flat.annotations.filter((a) => a.subtype === 'Widget')).toHaveLength(0);
-  for (const t of ['Mumbai', 'Rohan Mehta']) expect(flat.text).toContain(t);
+  for (const t of ['Mumbai', 'Rohan Mehta', '07/02/2026']) expect(flat.text).toContain(t);
+
+  // Opened again, the new date field takes a date.
+  await page.getByTestId('file-input').setInputFiles({ name: 'filled.pdf', mimeType: 'application/pdf', buffer: saved });
+  await page.getByRole('button', { name: 'Open instead' }).click();
+  await expect(form.locator('input[type="date"]')).toHaveValue('2026-02-07');
 });
 
 test('stamps watermark and page numbers', async ({ page }) => {
@@ -336,13 +372,13 @@ test('stamps watermark and page numbers', async ({ page }) => {
   await tool(page, 'Stamp');
   await page.getByText('Watermark', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Watermark text' }).fill('DRAFT ₹');
-  await page.getByText('Page numbers', { exact: true }).click();
-  await page.getByLabel(/^Format/).fill('{n} of {total}');
+  await page.getByLabel('Page numbers').selectOption('Bottom right');
+  await page.getByRole('radio', { name: 'Page 1 of 9' }).click();
   await page.getByText('Skip the first page').click();
   const { pages, info } = await readPdf(await savePdf(page, ['Remove metadata']));
   expect(pages[0].text).toContain('DRAFT ₹');
-  expect(pages[0].text).not.toMatch(/of \d$/);
-  expect(pages[2].text).toContain('2 of 2');
+  expect(pages[0].text).not.toContain('Page 1');
+  expect(pages[2].text).toContain('Page 2 of 2');
   expect(info.Author).toBeUndefined();
 });
 
@@ -490,7 +526,8 @@ test('redacts for good, audits the file and forgets the original', async ({ page
   await page.getByRole('button', { name: 'Redact now' }).click();
   const report = page.getByTestId('audit-report');
   await expect(report).toContainText('Audit passed', { timeout: 30_000 });
-  await expect(report).toContainText('Marked areas are solid black');
+  await expect(report).toContainText('Marked areas are solid');
+  await expect(report).toContainText('3 pages checked');
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
 
   const bytes = await savePdf(page);
@@ -525,6 +562,29 @@ test('a drawn mark covers a page region and warns about copies elsewhere', async
   const out = await readPdf(await savePdf(page));
   expect(out.pages[0].text).toBe('');
   expect(out.pages[1].text).toContain('good repair');
+});
+
+test('covers with white when asked, lists the marks and drops the unwanted ones', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  await tool(page, 'Redact');
+  await page.getByRole('button', { name: 'PAN (India)' }).click();
+  await page.getByRole('button', { name: 'Email addresses' }).click();
+  const marks = page.getByRole('list', { name: 'Marks' }).getByRole('listitem');
+  await expect(marks).toHaveText([/ABCDE1234F.*Page 1, PAN/, /asha\.verma@example\.in.*Page 1, Email/]);
+  await marks.nth(1).getByRole('button', { name: 'Remove mark on page 1' }).click();
+  await expect(marks).toHaveCount(1);
+  await page.getByRole('radio', { name: 'White' }).click();
+  await page.getByRole('button', { name: 'Apply redaction' }).click();
+  await page.getByRole('button', { name: 'Redact now' }).click();
+  await expect(page.getByTestId('audit-report')).toContainText('Audit passed', { timeout: 30_000 });
+  // "Tenant PAN " ends near x 130, and the number runs to about x 215 on the line 168 pt from the top.
+  const darkest = (x0: number, x1: number) => page.locator('[data-page-index="0"] canvas').evaluate((c: HTMLCanvasElement, [a, b]) => {
+    const k = c.width / 595;
+    const { data } = c.getContext('2d')!.getImageData(Math.round(a * k), Math.round(156 * k), Math.round((b - a) * k), Math.round(14 * k));
+    return data.reduce((low, v, i) => (i % 4 === 1 ? Math.min(low, v) : low), 255);
+  }, [x0, x1]);
+  await expect.poll(() => darkest(140, 205)).toBeGreaterThan(230);
+  expect(await darkest(60, 125)).toBeLessThan(150);
 });
 
 test('OCR makes a Hindi and English scan searchable, offline after the first use', async ({ page, context }) => {
@@ -603,7 +663,7 @@ test('turns and crops a scan', async ({ page }) => {
   await openApp(page);
   await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
   await page.getByLabel('Choose images').setInputFiles({ name: 'p.jpg', mimeType: 'image/jpeg', buffer: photo });
-  await page.getByRole('radio', { name: 'Photo' }).click();
+  await page.getByRole('radio', { name: 'Original' }).click();
   await page.getByRole('radio', { name: 'Fit image' }).click();
   await page.getByRole('button', { name: 'Turn or crop scan 1' }).click();
   const frame = page.getByTestId('crop-frame');

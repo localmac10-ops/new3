@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { getProfile, subscribeProfile, type HardwareProfile } from '../core/deviceTier';
+import { getProfile, subscribeProfile } from '../core/deviceTier';
+import type { HardwareProfile } from '../types/pdf';
 
 export function useProfile(): HardwareProfile {
   return useSyncExternalStore(subscribeProfile, getProfile);

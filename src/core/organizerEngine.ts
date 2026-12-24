@@ -1,9 +1,10 @@
-import type { DocContent, PageRef } from '../types/pdf';
+import type { DocContent, PageDescriptor } from '../types/pdf';
+import { livePages } from './docContent';
 import { buildPdf, type ReadSource } from './pdfExporter';
 import { renderPageBlob } from './pdfLoader';
 import type { JobContext } from '../workers/jobQueue';
 
-export { movePages, nudgePages, rotatePages, duplicatePages, parseRanges } from './pageOrder';
+export { parseRanges } from './pageOrder';
 
 export function everyN(count: number, n: number): number[][] {
   const out: number[][] = [];
@@ -21,13 +22,13 @@ export async function splitPdf(content: DocContent, read: ReadSource, groups: nu
   const files = await job.each(groups, async (group) => {
     const label = group.length === 1 ? `p${group[0] + 1}` : `p${group[0] + 1}-${group[group.length - 1] + 1}`;
     job.detail(label);
-    const bytes = await buildPdf(content, read, { pages: group.map((i) => content.pages[i]) });
+    const bytes = await buildPdf(content, read, { pages: group.map((i) => livePages(content)[i]) });
     return { name: `${baseName}-${label}.pdf`, blob: new Blob([bytes], { type: 'application/pdf' }) };
   });
   return files.length === 1 ? files[0] : zip(files, `${baseName}-split.zip`, job);
 }
 
-export async function pagesToImages(pages: PageRef[], format: 'jpeg' | 'png', dpi: number, baseName: string, job: JobContext): Promise<OutputFile> {
+export async function pagesToImages(pages: PageDescriptor[], format: 'jpeg' | 'png', dpi: number, baseName: string, job: JobContext): Promise<OutputFile> {
   const ext = format === 'jpeg' ? 'jpg' : 'png';
   const digits = String(pages.length).length;
   const files = await job.each(pages, async (page, i) => {

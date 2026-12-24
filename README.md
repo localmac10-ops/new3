@@ -8,10 +8,10 @@ A private PDF studio that runs entirely in the browser. Files, scans, signatures
 | --- | --- |
 | Pages | Merge, reorder, rotate, copy, delete, split to ZIP, export as JPEG or PNG |
 | Edit text | Rewrite a line in place or add new text, including Devanagari |
-| Mark up | Highlight, pen, sticky notes |
+| Mark up | Highlight and pen with adjustable opacity, sticky notes |
 | Sign | Draw a signature or lift one from a photo |
-| Forms | Fill fields, add text, check and list fields, flatten on save |
-| Redact | By area, search or pattern. Marked pages are rebuilt as images, then audited |
+| Forms | Fill fields, add text, check, date and list fields, mark them required, flatten on save |
+| Redact | By area, search or pattern, covered in black or white. Marked pages are rebuilt as images, then audited |
 | OCR | English and Hindi, adds a searchable text layer |
 | Compress | Presets or a target size, with a before and after view |
 | Stamp | Watermarks and page numbers |
@@ -53,6 +53,7 @@ Upload `dist/` to any static host. Serve it over HTTPS (service workers and the 
 ```
 src/core        PDF loading and export, storage, device tiers, canvas pool, and one engine per tool
 src/workers     image and OCR workers, job queue
+src/types       the shared data contract
 src/store       document state with undo, session, preferences, UI state
 src/components  interface: layout, viewer, tools, settings
 src/tests       unit tests

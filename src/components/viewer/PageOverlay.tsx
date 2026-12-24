@@ -1,9 +1,10 @@
 import { memo, useMemo, useRef, useState } from 'react';
-import type { PageRef, PdfObject, Rect, TextLine } from '../../types/pdf';
+import type { FontFamily, InlineTextEdit, PageDescriptor, PdfRect, Placed, Rotation, TextLine } from '../../types/pdf';
 import {
   apply, contains, displayToPdf, localToDisplay, mapRect, pageRotation, pdfToDisplay, rectFromPoints, visualSize, type Point,
 } from '../../core/coordinates';
-import { addObjects, removeObjects, updateObject, useDoc } from '../../store/documentStore';
+import { annotationRect, livePages, placedItems, placedRect, SIGNATURE_VIEW } from '../../core/docContent';
+import { addItems, removeItems, updateItems, useDoc } from '../../store/documentStore';
 import { uiStore, useUi, type UiState } from '../../store/uiStore';
 import { attempt } from '../../store/session';
 import { getGlyphs, getTextLines } from '../../core/pdfLoader';
@@ -12,12 +13,13 @@ import { makeField } from '../../core/formEngine';
 import { BLEED_PT, makeMark, textUnder } from '../../core/redactionMarks';
 import { placeSignature } from '../../core/signatureEngine';
 import { numberAnchor, numberLabel, watermarkCentres } from '../../core/stampLayout';
+import { BASELINE } from '../../core/textLayout';
 import { samplePage } from './viewport';
 import { useAsync } from '../hooks';
 import { cx } from '../ui';
 
 interface Props {
-  page: PageRef;
+  page: PageDescriptor;
   index: number;
   size: { w: number; h: number };
   scale: number;
@@ -30,7 +32,7 @@ function modeOf(s: UiState): Mode {
   switch (s.tool) {
     case 'annotate': return s.annotateMode === 'pen' ? 'pen' : s.annotateMode === 'highlight' ? 'area' : s.annotateMode === 'note' ? 'tap' : 'pan';
     case 'redact': return 'area';
-    case 'forms': return s.formMode === 'fill' ? 'none' : 'area';
+    case 'form': return s.formMode === 'fill' ? 'none' : 'area';
     case 'text': return 'tap';
     case 'sign': return s.pendingSignature ? 'tap' : 'pan';
     default: return 'none';
@@ -38,15 +40,27 @@ function modeOf(s: UiState): Mode {
 }
 
 /** Font stacks close to the PDF standard fonts. Line widths are forced to match the export. */
-export const CSS_FONT = {
-  sans: '"Redline Sans", Helvetica, Arial, "Redline Devanagari", "Redline Noto", sans-serif',
-  serif: '"Times New Roman", Tinos, "Liberation Serif", Times, "Redline Devanagari", "Redline Noto", serif',
-  mono: '"Courier New", Cousine, "Liberation Mono", Courier, "Redline Devanagari", "Redline Noto", monospace',
+export const CSS_FONT: Record<FontFamily, string> = {
+  Helvetica: '"Redline Sans", Helvetica, Arial, "Redline Devanagari", "Redline Noto", sans-serif',
+  TimesRoman: '"Times New Roman", Tinos, "Liberation Serif", Times, "Redline Devanagari", "Redline Noto", serif',
+  Courier: '"Courier New", Cousine, "Liberation Mono", Courier, "Redline Devanagari", "Redline Noto", monospace',
+  NotoSans: '"Redline Noto", "Redline Devanagari", sans-serif',
 };
 
+/** What an item is to the user. */
+function kindOf(p: Placed) {
+  switch (p.layer) {
+    case 'redactions': return 'redact';
+    case 'textEdits': return 'text';
+    case 'formFields': return 'field';
+    case 'signatures': return p.item.kind === 'vector' ? 'signature' : 'image';
+    case 'annotations': return p.item.kind;
+  }
+}
+
 export const PageOverlay = memo(function PageOverlay({ page, index, size, scale }: Props) {
-  const all = useDoc((s) => s.content?.objects);
-  const objects = useMemo(() => (all ?? []).filter((o) => o.pageId === page.id), [all, page.id]);
+  const content = useDoc((s) => s.content);
+  const placed = useMemo(() => (content ? placedItems(content).filter((p) => p.item.pageId === page.id) : []), [content, page.id]);
   const mode = useUi(modeOf);
   const tool = useUi((s) => s.tool);
   const editing = useUi((s) => s.tool === 'text' && s.textMode === 'edit');
@@ -55,8 +69,8 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
   const [draft, setDraft] = useState<{ from: Point; points: Point[] } | null>(null);
   const rotation = pageRotation(page);
   const toPdf = useMemo(() => displayToPdf(page.view, rotation), [page.view, rotation]);
-  const lines = useAsync<TextLine[]>(() => (editing ? getTextLines(page) : Promise.resolve([])), [editing, page.sourceId, page.sourceIndex]);
-  const covered = objects.flatMap((o) => (o.kind === 'text' && o.cover ? [o.cover.rect] : []));
+  const lines = useAsync<TextLine[]>(() => (editing ? getTextLines(page) : Promise.resolve([])), [editing, page.sourceDocId, page.sourcePageIndex]);
+  const covered = placed.flatMap((p) => (p.layer === 'textEdits' && p.item.coverRect ? [p.item.coverRect] : []));
 
   const local = (e: { clientX: number; clientY: number }): Point => {
     const r = (svg.current as SVGSVGElement).getBoundingClientRect();
@@ -86,42 +100,44 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
     void attempt(() => finish(draft.points, area, pdfPoint(end)));
   };
 
-  const finish = async (points: Point[], area: Rect, at: Point) => {
+  const finish = async (points: Point[], area: PdfRect, at: Point) => {
     const ui = uiStore.get();
     if (uiStore.get().selectedId && mode === 'tap') uiStore.set({ selectedId: null });
-    const big = Math.max(area.w, area.h) * scale > 6;
+    const big = Math.max(area.width, area.height) * scale > 6;
     if (mode === 'pen') {
-      return addObjects('Draw', [makeInk(page, thinPoints(points, 0.8).map(pdfPoint), ui.inkColor, ui.inkWidth)]);
+      const item = makeInk(page, thinPoints(points, 0.8).map(pdfPoint), ui.inkColor, ui.inkWidth, ui.inkOpacity);
+      return addItems('Draw', [{ layer: 'annotations', item }]);
     }
     if (tool === 'annotate' && ui.annotateMode === 'highlight') {
-      if (big) addObjects('Highlight', [makeHighlight(page, area, await getTextLines(page), ui.highlightColor)]);
-      return;
+      if (!big) return;
+      const item = makeHighlight(page, area, await getTextLines(page), ui.highlightColor, ui.highlightOpacity);
+      return addItems('Highlight', [{ layer: 'annotations', item }]);
     }
     if (tool === 'annotate') {
       const note = makeNote(page, at, '#FFE066');
-      addObjects('Add note', [note]);
+      addItems('Add note', [{ layer: 'annotations', item: note }]);
       return uiStore.set({ selectedId: note.id });
     }
     if (tool === 'redact') {
       if (!big) return uiStore.set({ selectedId: null });
-      const mark = makeMark(page, area, textUnder(await getTextLines(page), await getGlyphs(page), area));
-      return addObjects('Mark for redaction', [mark]);
+      const text = textUnder(await getTextLines(page), await getGlyphs(page), area);
+      return addItems('Mark for redaction', [{ layer: 'redactions', item: makeMark(page, area, text, 'Drawn', ui.redactFill) }]);
     }
-    if (tool === 'forms' && ui.formMode !== 'fill') {
-      const field = makeField(page, area.w * scale < 8 && area.h * scale < 8 ? { ...at, w: 0, h: 0 } : area, ui.formMode, all ?? []);
-      addObjects('Add field', [field]);
+    if (tool === 'form' && ui.formMode !== 'fill') {
+      const field = makeField(page, area.width * scale < 8 && area.height * scale < 8 ? { ...at, width: 0, height: 0 } : area, ui.formMode, content?.formFields ?? []);
+      addItems('Add field', [{ layer: 'formFields', item: field }]);
       return uiStore.set({ selectedId: field.id });
     }
     if (tool === 'sign' && ui.pendingSignature) {
       const sig = placeSignature(page, at, ui.pendingSignature);
-      addObjects('Sign', [sig]);
+      addItems('Sign', [{ layer: 'signatures', item: sig }]);
       return uiStore.set({ selectedId: sig.id, pendingSignature: null, toasts: [] });
     }
     if (tool === 'text') {
       const engine = await import('../../core/textEditEngine');
       if (ui.textMode === 'add') {
         const t = await engine.newText(page, at);
-        addObjects('Add text', [t]);
+        addItems('Add text', [{ layer: 'textEdits', item: t }]);
         return uiStore.set({ selectedId: t.id });
       }
       const line = (await getTextLines(page)).find((l) => contains(l.rect, at, 3) && !covered.some((c) => contains(c, at)));
@@ -130,22 +146,22 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
       const sample = samplePage(page.id, shown, size.w);
       const colors = sample ? engine.sampleColors(sample.img, sample.box) : { bg: '#ffffff', ink: '#111827' };
       const t = await engine.editLine(page, line, colors);
-      addObjects('Edit text', [t]);
+      addItems('Edit text', [{ layer: 'textEdits', item: t }]);
       uiStore.set({ selectedId: t.id });
     }
   };
 
   const drawing = mode === 'pen' || mode === 'area';
-  const canPick = tool !== 'view' && !(tool === 'annotate' && (mode === 'pen' || mode === 'area'));
+  const canPick = tool !== 'select' && !(tool === 'annotate' && (mode === 'pen' || mode === 'area'));
   const draftRect = draft && mode === 'area' ? rectFromPoints(draft.from, draft.points[draft.points.length - 1]) : null;
   return (
     <>
-      <HighlightLayer page={page} objects={objects} size={size} />
+      <HighlightLayer page={page} placed={placed} size={size} />
       <svg
         ref={svg}
         data-testid={`overlay-${index}`}
         viewBox={`0 0 ${size.w} ${size.h}`}
-        className={cx('no-callout absolute inset-0 size-full overflow-visible', drawing ? 'z-[3] cursor-crosshair' : 'z-[1]', tool === 'view' && 'pointer-events-none', mode === 'tap' && 'z-[3]')}
+        className={cx('no-callout absolute inset-0 size-full overflow-visible', drawing ? 'z-[3] cursor-crosshair' : 'z-[1]', tool === 'select' && 'pointer-events-none', mode === 'tap' && 'z-[3]')}
         style={{ touchAction: drawing ? 'none' : 'pan-x pan-y' }}
         onPointerDown={down}
         onPointerMove={move}
@@ -155,19 +171,19 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
         <rect width={size.w} height={size.h} fill="transparent" />
         <StampPreview page={page} index={index} size={size} />
         {editing && lines?.map((l, i) => {
-          if (covered.some((c) => contains(c, { x: l.rect.x + l.rect.w / 2, y: l.rect.y + l.rect.h / 2 }))) return null;
+          if (covered.some((c) => contains(c, { x: l.rect.x + l.rect.width / 2, y: l.rect.y + l.rect.height / 2 }))) return null;
           const r = mapRect(pdfToDisplay(page.view, rotation), l.rect);
-          return <rect key={i} data-line={i} x={r.x - 1} y={r.y - 1} width={r.w + 2} height={r.h + 2} rx={1.5} className="cursor-text fill-red-line/0 stroke-red-line/35 hover:fill-red-line/10 hover:stroke-red-line" strokeWidth={0.7} />;
+          return <rect key={i} data-line={i} x={r.x - 1} y={r.y - 1} width={r.width + 2} height={r.height + 2} rx={1.5} className="cursor-text fill-red-line/0 stroke-red-line/35 hover:fill-red-line/10 hover:stroke-red-line" strokeWidth={0.7} />;
         })}
-        {objects.map((o) => (
-          <ObjectView key={o.id} object={o} page={page} scale={scale} toPoint={(e) => pdfPoint(local(e))} selected={o.id === selectedId} pickable={canPick} />
+        {placed.map((p) => (
+          <ItemView key={p.item.id} placed={p} page={page} scale={scale} toPoint={(e) => pdfPoint(local(e))} selected={p.item.id === selectedId} pickable={canPick} />
         ))}
         {draft && mode === 'pen' && (
           <PenDraft points={draft.points} />
         )}
         {draftRect && (
-          <rect {...{ x: draftRect.x, y: draftRect.y, width: draftRect.w, height: draftRect.h }}
-            className={tool === 'redact' ? 'fill-black/80 stroke-red-line' : tool === 'forms' ? 'fill-blue-400/20 stroke-blue-600' : 'fill-yellow-300/40 stroke-yellow-500'}
+          <rect {...draftRect}
+            className={tool === 'redact' ? 'fill-black/80 stroke-red-line' : tool === 'form' ? 'fill-blue-400/20 stroke-blue-600' : 'fill-yellow-300/40 stroke-yellow-500'}
             strokeWidth={1 / scale} />
         )}
       </svg>
@@ -176,14 +192,13 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
 });
 
 /** Sits outside the overlay's own layer, because multiply only blends with what shares a stacking context. */
-function HighlightLayer({ page, objects, size }: { page: PageRef; objects: PdfObject[]; size: { w: number; h: number } }) {
+function HighlightLayer({ page, placed, size }: { page: PageDescriptor; placed: Placed[]; size: { w: number; h: number } }) {
   const toDisplay = pdfToDisplay(page.view, pageRotation(page));
   return (
     <svg aria-hidden viewBox={`0 0 ${size.w} ${size.h}`} className="pointer-events-none absolute inset-0 size-full" style={{ mixBlendMode: 'multiply' }}>
-      {objects.map((o) => o.kind === 'highlight' && o.rects.map((r, i) => {
-        const d = mapRect(toDisplay, r);
-        return <rect key={`${o.id}-${i}`} x={d.x} y={d.y} width={d.w} height={d.h} fill={o.color} />;
-      }))}
+      {placed.map((p) => p.layer === 'annotations' && p.item.lineRects?.map((r, i) => (
+        <rect key={`${p.item.id}-${i}`} {...mapRect(toDisplay, r)} fill={p.item.colorHex} fillOpacity={p.item.opacity} />
+      )))}
     </svg>
   );
 }
@@ -191,75 +206,92 @@ function HighlightLayer({ page, objects, size }: { page: PageRef; objects: PdfOb
 function PenDraft({ points }: { points: Point[] }) {
   const color = useUi((s) => s.inkColor);
   const width = useUi((s) => s.inkWidth);
-  return <path d={`M${points.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}`} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
+  const opacity = useUi((s) => s.inkOpacity);
+  return <path d={`M${points.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}`} fill="none" stroke={color} strokeOpacity={opacity} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
 }
 
-function StampPreview({ page, index, size }: { page: PageRef; index: number; size: { w: number; h: number } }) {
-  const stamps = useDoc((s) => s.content?.stamps);
-  const count = useDoc((s) => s.content?.pages.length ?? 0);
-  if (!stamps) return null;
-  const { watermark: wm, numbering: num } = stamps;
-  const label = num ? numberLabel(num, index, count) : null;
-  const at = num ? numberAnchor(num.position, size.w, size.h, num.size) : null;
+function StampPreview({ page, index, size }: { page: PageDescriptor; index: number; size: { w: number; h: number } }) {
+  const s = useDoc((d) => d.content?.stamps);
+  const count = useDoc((d) => (d.content ? livePages(d.content).length : 0));
+  if (!s) return null;
+  const label = numberLabel(s, index, count);
+  const at = numberAnchor(s.pageNumberPosition ?? 'none', size.w, size.h, s.pageNumberSizePt);
   return (
     <g pointerEvents="none" data-stamps={page.id}>
-      {wm?.text && watermarkCentres(wm, size.w, size.h).map((c, i) => (
-        <text key={i} transform={`translate(${c.x} ${c.y}) rotate(${-wm.angle})`} textAnchor="middle" dy={wm.size * 0.35}
-          fontSize={wm.size} fontWeight={700} fill={wm.color} fillOpacity={wm.opacity} fontFamily={CSS_FONT.sans}>{wm.text}</text>
+      {s.watermarkText && watermarkCentres(s, size.w, size.h).map((c, i) => (
+        <text key={i} transform={`translate(${c.x} ${c.y}) rotate(${-s.watermarkAngleDeg})`} textAnchor="middle" dy={s.watermarkSizePt * 0.35}
+          fontSize={s.watermarkSizePt} fontWeight={700} fill={s.watermarkColorHex} fillOpacity={s.watermarkOpacity} fontFamily={CSS_FONT.Helvetica}>{s.watermarkText}</text>
       ))}
-      {num && label && at && (
-        <text x={at.x} y={at.y} textAnchor={at.align === 0 ? 'start' : at.align === 1 ? 'end' : 'middle'} fontSize={num.size} fill={num.color} fontFamily={CSS_FONT.sans}>{label}</text>
+      {label && (
+        <text x={at.x} y={at.y} textAnchor={at.align === 1 ? 'end' : 'middle'} fontSize={s.pageNumberSizePt} fill={s.pageNumberColorHex} fontFamily={CSS_FONT.Helvetica}>{label}</text>
       )}
     </g>
   );
 }
 
-interface ObjectProps {
-  object: PdfObject;
-  page: PageRef;
+interface ItemProps {
+  placed: Placed;
+  page: PageDescriptor;
   scale: number;
   selected: boolean;
   pickable: boolean;
   toPoint(e: { clientX: number; clientY: number }): Point;
 }
 
-const RESIZE: Record<PdfObject['kind'], 'free' | 'aspect' | 'width' | null> = {
-  redact: 'free', field: 'free', signature: 'aspect', image: 'aspect', text: 'width', highlight: null, ink: null, note: null,
-};
+function resizeOf(p: Placed): 'free' | 'aspect' | 'width' | null {
+  switch (p.layer) {
+    case 'signatures': return 'aspect';
+    case 'textEdits': return p.item.autoExpandHeight ? 'width' : 'free';
+    case 'annotations': return null;
+    default: return 'free';
+  }
+}
 
-function ObjectView({ object, page, scale, selected, pickable, toPoint }: ObjectProps) {
-  const [drag, setDrag] = useState<{ kind: 'move' | 'size'; from: Point; now: Point } | null>(null);
-  const o = drag ? withDrag(object, drag) : object;
-  const rotation = pageRotation(page);
-  const m = localToDisplay(o.rect, o.rot, page.view, rotation);
-  const { w, h } = visualSize(o.rect, o.rot);
+interface Drag {
+  kind: 'move' | 'size';
+  from: Point;
+  now: Point;
+}
+
+function ItemView({ placed, page, scale, selected, pickable, toPoint }: ItemProps) {
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const shown = drag ? withDrag(placed, drag) : placed;
+  const kind = kindOf(placed);
+  const resize = resizeOf(placed);
+  const { id, rot } = placed.item;
+  const rect = placedRect(shown);
+  const m = localToDisplay(rect, rot, page.view, pageRotation(page));
+  const { w, h } = visualSize(rect, rot);
   const px = 1 / scale;
 
-  const begin = (kind: 'move' | 'size') => (e: React.PointerEvent) => {
+  const begin = (what: Drag['kind']) => (e: React.PointerEvent) => {
     if (!pickable || e.button !== 0 || !e.isPrimary) return;
     e.stopPropagation();
     if (uiStore.get().pendingSignature) uiStore.set({ pendingSignature: null });
-    uiStore.set({ selectedId: o.id });
-    if (kind === 'move' && object.kind === 'highlight') return;
+    uiStore.set({ selectedId: id });
+    if (what === 'move' && kind === 'highlight') return;
     (e.target as Element).setPointerCapture(e.pointerId);
     const p = toPoint(e);
-    setDrag({ kind, from: p, now: p });
+    setDrag({ kind: what, from: p, now: p });
   };
   const move = (e: React.PointerEvent) => drag && setDrag({ ...drag, now: toPoint(e) });
   const end = () => {
     if (!drag) return;
     setDrag(null);
     if (Math.hypot(drag.now.x - drag.from.x, drag.now.y - drag.from.y) * scale < 4) return;
-    const next = withDrag(object, drag);
-    if (next.kind === 'text' && drag.kind === 'size') {
-      void attempt(async () => updateObject('Resize text', await (await import('../../core/textEditEngine')).relayout(next, page)));
-    } else updateObject(drag.kind === 'move' ? 'Move' : 'Resize', next);
+    const next = withDrag(placed, drag);
+    if (next.layer === 'textEdits' && drag.kind === 'size') {
+      void attempt(async () => {
+        const { relayout } = await import('../../core/textEditEngine');
+        updateItems('Resize text', [{ layer: 'textEdits', item: await relayout(next.item, page) }]);
+      });
+    } else updateItems(drag.kind === 'move' ? 'Move' : 'Resize', [next]);
   };
 
   return (
     <g
-      data-object={o.kind}
-      data-object-id={o.id}
+      data-object={kind}
+      data-object-id={id}
       transform={`matrix(${m.join(' ')})`}
       className={cx(pickable && 'cursor-move')}
       pointerEvents={pickable ? undefined : 'none'}
@@ -269,21 +301,21 @@ function ObjectView({ object, page, scale, selected, pickable, toPoint }: Object
       onPointerUp={end}
       onPointerCancel={() => setDrag(null)}
     >
-      <Body o={o} w={w} h={h} page={page} />
+      <Body p={shown} w={w} h={h} page={page} />
       {selected && pickable && (
         <>
           <rect x={-3 * px} y={-3 * px} width={w + 6 * px} height={h + 6 * px} fill="none" className="stroke-red-line" strokeWidth={1.5 * px} strokeDasharray={`${5 * px} ${3 * px}`} pointerEvents="none" />
-          {RESIZE[o.kind] && (
+          {resize && (
             <g onPointerDown={begin('size')} className="cursor-nwse-resize" data-handle="resize">
-              <circle cx={w} cy={RESIZE[o.kind] === 'width' ? h / 2 : h} r={20 * px} fill="transparent" />
-              <circle cx={w} cy={RESIZE[o.kind] === 'width' ? h / 2 : h} r={6 * px} className="fill-white stroke-red-line" strokeWidth={2 * px} />
+              <circle cx={w} cy={resize === 'width' ? h / 2 : h} r={20 * px} fill="transparent" />
+              <circle cx={w} cy={resize === 'width' ? h / 2 : h} r={6 * px} className="fill-white stroke-red-line" strokeWidth={2 * px} />
             </g>
           )}
           <g role="button" aria-label="Delete" className="cursor-pointer" transform={`translate(${w} ${-4 * px}) scale(${px})`}
             onPointerDown={(e) => {
               e.stopPropagation();
               uiStore.set({ selectedId: null });
-              removeObjects('Delete', [o.id]);
+              removeItems('Delete', [id]);
             }}>
             <circle r={20} cy={-10} fill="transparent" />
             <circle r={11} cy={-10} className="fill-red-deep" />
@@ -295,140 +327,133 @@ function ObjectView({ object, page, scale, selected, pickable, toPoint }: Object
   );
 }
 
-function withDrag(o: PdfObject, d: { kind: 'move' | 'size'; from: Point; now: Point }): PdfObject {
+function withDrag(p: Placed, d: Drag): Placed {
   const dx = d.now.x - d.from.x;
   const dy = d.now.y - d.from.y;
-  if (d.kind === 'move') return { ...o, rect: { ...o.rect, x: o.rect.x + dx, y: o.rect.y + dy } };
-  // Work in the object's own upright frame, then map back. The top-left corner stays put.
-  const [right, down] = o.rot === 0 ? [dx, -dy] : o.rot === 90 ? [dy, dx] : o.rot === 180 ? [-dx, dy] : [-dy, -dx];
-  const old = visualSize(o.rect, o.rot);
-  let w = Math.max(8, old.w + right);
-  let h = Math.max(8, old.h + down);
-  if (RESIZE[o.kind] === 'width') h = old.h;
-  if (RESIZE[o.kind] === 'aspect') {
+  if (d.kind === 'move') {
+    if (p.layer === 'annotations' && p.item.points) {
+      return { ...p, item: { ...p.item, points: p.item.points.map((q) => ({ x: q.x + dx, y: q.y + dy })) } };
+    }
+    const at = placedRect(p);
+    return withRect(p, { ...at, x: at.x + dx, y: at.y + dy });
+  }
+  // Work in the item's own upright frame, then map back. The top-left corner stays put.
+  const { rot } = p.item;
+  const old = placedRect(p);
+  const [right, down] = rot === 0 ? [dx, -dy] : rot === 90 ? [dy, dx] : rot === 180 ? [-dx, dy] : [-dy, -dx];
+  const was = visualSize(old, rot);
+  const resize = resizeOf(p);
+  let w = Math.max(8, was.w + right);
+  let h = Math.max(8, was.h + down);
+  if (resize === 'width') h = was.h;
+  if (resize === 'aspect') {
     w = Math.max(16, w);
-    h = (w * old.h) / old.w;
+    h = (w * was.h) / was.w;
   }
-  const { x, y, w: rw, h: rh } = o.rect;
-  const rect =
-    o.rot === 0 ? { x, y: y + rh - h, w, h }
-    : o.rot === 90 ? { x, y, w: h, h: w }
-    : o.rot === 180 ? { x: x + rw - w, y, w, h }
-    : { x: x + rw - h, y: y + rh - w, w: h, h: w };
-  return { ...o, rect };
+  const { x, y, width, height } = old;
+  return withRect(p,
+    rot === 0 ? { x, y: y + height - h, width: w, height: h }
+    : rot === 90 ? { x, y, width: h, height: w }
+    : rot === 180 ? { x: x + width - w, y, width: w, height: h }
+    : { x: x + width - h, y: y + height - w, width: h, height: w });
 }
 
-const LINE = 1.2;
+const withRect = (p: Placed, rect: PdfRect) => ({ ...p, item: { ...p.item, rect } }) as Placed;
 
-function Body({ o, w, h, page }: { o: PdfObject; w: number; h: number; page: PageRef }) {
+function Body({ p, w, h, page }: { p: Placed; w: number; h: number; page: PageDescriptor }) {
   const showMarks = useUi((s) => s.tool === 'redact');
-  switch (o.kind) {
-    case 'redact':
-      return (
-        <g>
-          {/* As large as the area that gets burned. */}
-          <rect x={-BLEED_PT} y={-BLEED_PT} width={w + 2 * BLEED_PT} height={h + 2 * BLEED_PT} className={showMarks ? 'fill-black/75 stroke-red-line' : 'fill-black/60 stroke-red-line'} strokeWidth={1} />
-          <path d={`M0 ${h / 2}H${w}`} className="stroke-red-line" strokeWidth={Math.min(2, h / 6)} />
-        </g>
-      );
-    case 'text':
-      return (
-        <g>
-          {o.cover && <CoverPatch cover={o.cover} o={o} page={page} />}
-          <rect width={w} height={h} fill="transparent" />
-          {o.lines.map((line, i) => (
-            <TextRow key={i} text={line} y={o.size * (LINE * i + 0.95)} o={o} />
-          ))}
-        </g>
-      );
-    case 'highlight': {
-      // Rects are absolute, so undo the group's own transform first.
-      const m = localToDisplay(o.rect, o.rot, page.view, pageRotation(page));
-      return (
-        <g transform={`matrix(${inverse(m)})`}>
-          {o.rects.map((r, i) => {
-            const d = mapRect(pdfToDisplay(page.view, pageRotation(page)), r);
-            return <rect key={i} x={d.x} y={d.y} width={d.w} height={d.h} fill="transparent" />;
-          })}
-        </g>
-      );
-    }
-    case 'ink': {
-      const toLocal = localFromPdf(o);
-      return (
-        <g>
-          <rect width={w} height={h} fill="transparent" />
-          <g transform={toLocal} fill="none" stroke={o.color} strokeWidth={o.width} strokeLinecap="round" strokeLinejoin="round">
-            {o.strokes.map((s, i) => <path key={i} d={inkPath(s, INK_TENSION, 'svg')} />)}
-          </g>
-        </g>
-      );
-    }
-    case 'note':
-      return (
-        <g>
-          <rect x={1} y={1} width={w - 2} height={h - 2} rx={2} fill={o.color} stroke="#333" strokeWidth={0.6} />
-          <path d={`M${w * 0.25} ${h * 0.3}H${w * 0.75}M${w * 0.25} ${h * 0.5}H${w * 0.75}M${w * 0.25} ${h * 0.7}H${w * 0.75}`} stroke="#333" strokeWidth={0.6} />
-        </g>
-      );
-    case 'signature':
-      return (
-        <g>
-          <rect width={w} height={h} fill="transparent" />
-          <path d={o.path} fill={o.color} transform={`scale(${w / o.viewW})`} />
-        </g>
-      );
-    case 'image':
-      return <image href={o.png} width={w} height={h} preserveAspectRatio="none" />;
-    case 'field':
-      return (
-        <g>
-          <rect width={w} height={h} className="fill-blue-100 stroke-blue-600" strokeWidth={0.8} />
-          {o.fieldType === 'checkbox'
-            ? o.value && <path d={`M${w * 0.22} ${h * 0.52}L${w * 0.43} ${h * 0.74}L${w * 0.8} ${h * 0.26}`} className="stroke-ink-900" fill="none" strokeWidth={Math.min(w, h) * 0.12} />
-            : <text x={4} y={Math.min(12, Math.max(5, h * 0.62)) * 1.05 + (o.multiline ? 2 : (h - Math.min(12, h * 0.62) * 1.3) / 2)} fontSize={Math.min(12, Math.max(5, h * 0.62))} className={o.value ? 'fill-ink-900' : 'fill-blue-700'}>{o.value || o.name}</text>}
-        </g>
-      );
+  const toDisplay = pdfToDisplay(page.view, pageRotation(page));
+  if (p.layer === 'redactions') {
+    return (
+      <g>
+        {/* As large as the area that gets burned. */}
+        <rect x={-BLEED_PT} y={-BLEED_PT} width={w + 2 * BLEED_PT} height={h + 2 * BLEED_PT} fill={p.item.fillColor} fillOpacity={showMarks ? 0.75 : 0.6} className="stroke-red-line" strokeWidth={1} />
+        <path d={`M0 ${h / 2}H${w}`} className="stroke-red-line" strokeWidth={Math.min(2, h / 6)} />
+      </g>
+    );
   }
-}
-
-const inverse = (m: number[]) => {
-  const [a, b, c, d, e, f] = m;
-  const det = a * d - b * c;
-  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det].join(' ');
-};
-
-/** Maps rect-relative PDF coordinates (y up, unrotated) into the object's upright local frame (y down). */
-function localFromPdf(o: PdfObject): string {
-  const { w, h } = o.rect;
-  switch (o.rot) {
-    case 0: return `matrix(1 0 0 -1 0 ${h})`;
-    case 90: return 'matrix(0 1 1 0 0 0)';
-    case 180: return `matrix(-1 0 0 1 ${w} 0)`;
-    case 270: return `matrix(0 -1 -1 0 ${h} ${w})`;
+  if (p.layer === 'textEdits') {
+    const o = p.item;
+    return (
+      <g>
+        {o.coverRect && (
+          <OnPage rect={o.rect} rot={o.rot} page={page}><rect {...mapRect(toDisplay, o.coverRect)} fill={o.sampledBgHex} pointerEvents="none" /></OnPage>
+        )}
+        <rect width={w} height={h} fill="transparent" />
+        {o.lines.map((line, i) => (
+          <TextRow key={i} text={line} y={o.fittedSizePt * (o.lineHeightMultiplier * i + BASELINE)} o={o} />
+        ))}
+      </g>
+    );
   }
-}
-
-function CoverPatch({ cover, o, page }: { cover: { rect: Rect; color: string }; o: PdfObject; page: PageRef }) {
-  const rotation = pageRotation(page);
-  const d = mapRect(pdfToDisplay(page.view, rotation), cover.rect);
+  if (p.layer === 'signatures') {
+    const o = p.item;
+    if (o.kind === 'image') return <image href={o.pngDataUrl} width={w} height={h} preserveAspectRatio="none" />;
+    const k = w / SIGNATURE_VIEW;
+    return (
+      <g>
+        <rect width={w} height={h} fill="transparent" />
+        <path d={o.svgPathData} fill={o.strokeColorHex} stroke={o.strokeWidthPt ? o.strokeColorHex : 'none'} strokeWidth={o.strokeWidthPt / k} transform={`scale(${k})`} />
+      </g>
+    );
+  }
+  if (p.layer === 'formFields') {
+    const o = p.item;
+    const size = Math.min(12, Math.max(5, h * 0.62));
+    return (
+      <g>
+        <rect width={w} height={h} className={cx('fill-blue-100', o.required ? 'stroke-red-line' : 'stroke-blue-600')} strokeWidth={0.8} />
+        {o.fieldType === 'checkbox'
+          ? o.value && <path d={`M${w * 0.22} ${h * 0.52}L${w * 0.43} ${h * 0.74}L${w * 0.8} ${h * 0.26}`} className="stroke-ink-900" fill="none" strokeWidth={Math.min(w, h) * 0.12} />
+          : <text x={4} y={size * 1.05 + (o.multiline ? 2 : (h - Math.min(12, h * 0.62) * 1.3) / 2)} fontSize={size} className={o.value ? 'fill-ink-900' : 'fill-blue-700'}>{o.value || o.name}</text>}
+      </g>
+    );
+  }
+  const o = p.item;
+  if (o.kind === 'highlight') {
+    return (
+      <OnPage rect={annotationRect(o)} rot={o.rot} page={page}>
+        {o.lineRects?.map((r, i) => <rect key={i} {...mapRect(toDisplay, r)} fill="transparent" />)}
+      </OnPage>
+    );
+  }
+  if (o.kind === 'ink') {
+    return (
+      <g>
+        <rect width={w} height={h} fill="transparent" />
+        <OnPage rect={annotationRect(o)} rot={o.rot} page={page}>
+          <path d={inkPath(o.points ?? [], INK_TENSION, 'svg')} transform={`matrix(${toDisplay.join(' ')})`}
+            fill="none" stroke={o.colorHex} strokeOpacity={o.opacity} strokeWidth={o.strokeWidthPt} strokeLinecap="round" strokeLinejoin="round" />
+        </OnPage>
+      </g>
+    );
+  }
   return (
-    <g transform={`matrix(${inverse(localToDisplay(o.rect, o.rot, page.view, rotation))})`} pointerEvents="none">
-      <rect x={d.x} y={d.y} width={d.w} height={d.h} fill={cover.color} />
+    <g>
+      <rect x={1} y={1} width={w - 2} height={h - 2} rx={2} fill={o.colorHex} stroke="#333" strokeWidth={0.6} />
+      <path d={`M${w * 0.25} ${h * 0.3}H${w * 0.75}M${w * 0.25} ${h * 0.5}H${w * 0.75}M${w * 0.25} ${h * 0.7}H${w * 0.75}`} stroke="#333" strokeWidth={0.6} />
     </g>
   );
 }
 
+/** Undoes the item's own transform, for children given in page coordinates. */
+function OnPage({ rect, rot, page, children }: { rect: PdfRect; rot: Rotation; page: PageDescriptor; children: React.ReactNode }) {
+  const [a, b, c, d, e, f] = localToDisplay(rect, rot, page.view, pageRotation(page));
+  const det = a * d - b * c;
+  const inverse = [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+  return <g transform={`matrix(${inverse.join(' ')})`}>{children}</g>;
+}
+
 /** Forces each line to the width it will have in the PDF, whatever font the device substitutes. */
-function TextRow({ text, y, o }: { text: string; y: number; o: Extract<PdfObject, { kind: 'text' }> }) {
+function TextRow({ text, y, o }: { text: string; y: number; o: InlineTextEdit }) {
   const width = useAsync(async () => {
     const { ensureScreenFonts, screenMeasure } = await import('../../core/fontEngine');
-    await ensureScreenFonts(text);
-    return screenMeasure(o)(text, o.size);
-  }, [text, o.size, o.font, o.bold, o.italic]);
+    await ensureScreenFonts(text, o.fontFamily);
+    return screenMeasure(o)(text, o.fittedSizePt);
+  }, [text, o.fittedSizePt, o.fontFamily, o.bold, o.italic]);
   return (
     <text
-      y={y} fontSize={o.size} fill={o.color} fontFamily={CSS_FONT[o.font]} fontWeight={o.bold ? 700 : 400}
+      y={y} fontSize={o.fittedSizePt} fill={o.textColorHex} fontFamily={CSS_FONT[o.fontFamily]} fontWeight={o.bold ? 700 : 400}
       fontStyle={o.italic ? 'italic' : 'normal'} textLength={width || undefined} lengthAdjust="spacingAndGlyphs"
     >
       {text}

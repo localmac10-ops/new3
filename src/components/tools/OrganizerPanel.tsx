@@ -1,18 +1,20 @@
 import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Camera, Copy, FilePlus2, ImageDown, RotateCw, Scissors, Trash2 } from 'lucide-react';
-import { requireContent, setPages, setStamps, useDoc } from '../../store/documentStore';
+import { commit, reorderPages, requireContent, setStamps, useDoc, usePages } from '../../store/documentStore';
 import { organizeStore, useOrganize } from '../../store/organizeStore';
 import { attempt, countMarks, downloadBlob, openFiles, readSource } from '../../store/session';
 import { setTool, toast } from '../../store/uiStore';
 import { runJob } from '../../workers/jobQueue';
-import { duplicatePages, nudgePages, rotatePages } from '../../core/pageOrder';
+import { livePages } from '../../core/docContent';
+import { deleteDeltas, duplicateDeltas, nudgePages, rotateDeltas } from '../../core/pageOrder';
 import type { OutputFile } from '../../core/organizerEngine';
-import { DEFAULT_NUMBERING, DEFAULT_WATERMARK } from '../../core/stampLayout';
-import type { NumberPosition, PageRef } from '../../types/pdf';
+import { hasNumbers } from '../../core/stampLayout';
+import type { NumberPosition, StampConfig } from '../../types/pdf';
 import { Button, Hint, inputClass, Labeled, Segmented, Slider, Swatches, Toggle } from '../ui';
 
 export function OrganizerPanel() {
-  const count = useDoc((s) => s.content?.pages.length ?? 0);
+  const pages = usePages();
+  const count = pages.length;
   const name = useDoc((s) => s.name);
   const selected = useOrganize((s) => s.selected);
   const add = useRef<HTMLInputElement>(null);
@@ -23,10 +25,10 @@ export function OrganizerPanel() {
   const none = selected.size === 0;
 
   // Applied at once, never after an await: two quick taps must not run in the wrong order.
-  const edit = (label: string, fn: (pages: PageRef[]) => PageRef[]) => setPages(label, fn(requireContent().pages));
+  const nudge = (dir: -1 | 1) => reorderPages('Move pages', nudgePages(livePages(requireContent()), selected, dir));
   const remove = () => {
     if (selected.size >= count) return toast('A document needs at least one page.', 'error');
-    edit('Delete pages', (pages) => pages.filter((p) => !selected.has(p.id)));
+    commit('Delete pages', deleteDeltas(selected));
     organizeStore.set({ selected: new Set() });
   };
   const deliver = (title: string, make: (e: typeof import('../../core/organizerEngine'), job: Parameters<Parameters<typeof runJob>[1]>[0]) => Promise<OutputFile>) =>
@@ -41,12 +43,12 @@ export function OrganizerPanel() {
       <div>
         <p className="mb-2 text-[13px] text-fog-400" aria-live="polite">{none ? 'Tap pages to select them. Drag the grip to reorder.' : `${selected.size} of ${count} selected`}</p>
         <div className="grid grid-cols-3 gap-2">
-          <Button icon={ArrowLeft} disabled={none} onClick={() => edit('Move pages', (p) => nudgePages(p, selected, -1))}>Earlier</Button>
-          <Button icon={ArrowRight} disabled={none} onClick={() => edit('Move pages', (p) => nudgePages(p, selected, 1))}>Later</Button>
-          <Button icon={RotateCw} disabled={none} onClick={() => edit('Rotate pages', (p) => rotatePages(p, selected, 90))}>Rotate</Button>
-          <Button icon={Copy} disabled={none} onClick={() => edit('Duplicate pages', (p) => duplicatePages(p, selected))}>Copy</Button>
+          <Button icon={ArrowLeft} disabled={none} onClick={() => nudge(-1)}>Earlier</Button>
+          <Button icon={ArrowRight} disabled={none} onClick={() => nudge(1)}>Later</Button>
+          <Button icon={RotateCw} disabled={none} onClick={() => commit('Rotate pages', rotateDeltas(selected, 90))}>Rotate</Button>
+          <Button icon={Copy} disabled={none} onClick={() => commit('Duplicate pages', duplicateDeltas(requireContent().pages, selected))}>Copy</Button>
           <Button icon={Trash2} disabled={none} onClick={remove}>Delete</Button>
-          <Button onClick={() => organizeStore.set({ selected: new Set(none ? requireContent().pages.map((p) => p.id) : []) })}>{none ? 'All' : 'None'}</Button>
+          <Button onClick={() => organizeStore.set({ selected: new Set(none ? pages.map((p) => p.id) : []) })}>{none ? 'All' : 'None'}</Button>
         </div>
       </div>
 
@@ -97,48 +99,46 @@ async function exportImages(format: 'jpeg' | 'png', name: string, selected: Set<
 /* ---------- Stamp ---------- */
 
 const POSITIONS: { value: NumberPosition; label: string }[] = [
-  { value: 'tl', label: 'Top left' }, { value: 'tc', label: 'Top centre' }, { value: 'tr', label: 'Top right' },
-  { value: 'bl', label: 'Bottom left' }, { value: 'bc', label: 'Bottom centre' }, { value: 'br', label: 'Bottom right' },
+  { value: 'none', label: 'Off' }, { value: 'bottom-center', label: 'Bottom centre' }, { value: 'bottom-right', label: 'Bottom right' }, { value: 'top-right', label: 'Top right' },
+];
+const FORMATS: { value: StampConfig['pageNumberFormat']; label: string }[] = [
+  { value: '{n}', label: '1' }, { value: '{n} / {total}', label: '1 / 9' }, { value: 'Page {n} of {total}', label: 'Page 1 of 9' },
 ];
 
 export function StampPanel() {
-  const stamps = useDoc((s) => s.content?.stamps);
-  if (!stamps) return null;
-  const { watermark: wm, numbering: num } = stamps;
-  const setWm = (p: Partial<typeof DEFAULT_WATERMARK>) => wm && setStamps('Watermark', { watermark: { ...wm, ...p } });
-  const setNum = (p: Partial<typeof DEFAULT_NUMBERING>) => num && setStamps('Page numbers', { numbering: { ...num, ...p } });
+  const s = useDoc((d) => d.content?.stamps);
+  if (!s) return null;
+  const mark = (p: Partial<StampConfig>) => setStamps('Watermark', p);
+  const number = (p: Partial<StampConfig>) => setStamps('Page numbers', p);
   return (
     <>
-      <Toggle label="Watermark" hint="On every page, as crisp vector text" checked={wm !== null}
-        onChange={(on) => setStamps('Watermark', { watermark: on ? DEFAULT_WATERMARK : null })} />
-      {wm && (
+      <Toggle label="Watermark" hint="On every page, as crisp vector text" checked={s.watermarkText !== undefined}
+        onChange={(on) => mark({ watermarkText: on ? 'CONFIDENTIAL' : undefined })} />
+      {s.watermarkText !== undefined && (
         <div className="space-y-3">
-          <Labeled label="Watermark text"><input className={inputClass} value={wm.text} onChange={(e) => setWm({ text: e.target.value })} /></Labeled>
-          <Slider label="Size" min={12} max={160} value={wm.size} format={(v) => `${v} pt`} onChange={(size) => setWm({ size })} />
-          <Slider label="Opacity" min={0.05} max={0.9} step={0.05} value={wm.opacity} format={(v) => `${Math.round(v * 100)}%`} onChange={(opacity) => setWm({ opacity })} />
-          <Slider label="Angle" min={-90} max={90} step={5} value={wm.angle} format={(v) => `${v}°`} onChange={(angle) => setWm({ angle })} />
-          <Swatches label="Watermark colour" colors={['#E5283C', '#6B7280', '#1C4ED8']} value={wm.color} onChange={(color) => setWm({ color })} />
-          <Toggle label="Repeat across the page" checked={wm.tiled} onChange={(tiled) => setWm({ tiled })} />
+          <Labeled label="Watermark text"><input className={inputClass} value={s.watermarkText} onChange={(e) => mark({ watermarkText: e.target.value })} /></Labeled>
+          <Slider label="Size" min={12} max={160} value={s.watermarkSizePt} format={(v) => `${v} pt`} onChange={(watermarkSizePt) => mark({ watermarkSizePt })} />
+          <Slider label="Opacity" min={0.05} max={0.9} step={0.05} value={s.watermarkOpacity} format={(v) => `${Math.round(v * 100)}%`} onChange={(watermarkOpacity) => mark({ watermarkOpacity })} />
+          <Slider label="Angle" min={-90} max={90} step={5} value={s.watermarkAngleDeg} format={(v) => `${v}°`} onChange={(watermarkAngleDeg) => mark({ watermarkAngleDeg })} />
+          <Swatches label="Watermark colour" colors={['#E5283C', '#6B7280', '#1C4ED8']} value={s.watermarkColorHex} onChange={(watermarkColorHex) => mark({ watermarkColorHex })} />
+          <Toggle label="Repeat across the page" checked={s.watermarkTiled} onChange={(watermarkTiled) => mark({ watermarkTiled })} />
         </div>
       )}
-      <div className="border-t border-line/6 pt-3">
-        <Toggle label="Page numbers" checked={num !== null} onChange={(on) => setStamps('Page numbers', { numbering: on ? DEFAULT_NUMBERING : null })} />
+      <div className="border-t border-line/6 pt-4">
+        <Labeled label="Page numbers">
+          <select className={inputClass} value={s.pageNumberPosition ?? 'none'} onChange={(e) => number({ pageNumberPosition: e.target.value as NumberPosition })}>
+            {POSITIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+        </Labeled>
       </div>
-      {num && (
+      {hasNumbers(s) && (
         <div className="space-y-3">
-          <Labeled label="Format: {n} is the page, {total} the last page">
-            <input className={inputClass} value={num.format} onChange={(e) => setNum({ format: e.target.value })} />
-          </Labeled>
-          <Labeled label="Position">
-            <select className={inputClass} value={num.position} onChange={(e) => setNum({ position: e.target.value as NumberPosition })}>
-              {POSITIONS.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-            </select>
-          </Labeled>
-          <Slider label="Size" min={6} max={28} value={num.size} format={(v) => `${v} pt`} onChange={(size) => setNum({ size })} />
+          <Segmented label="Number format" value={s.pageNumberFormat} onChange={(pageNumberFormat) => number({ pageNumberFormat })} options={FORMATS} />
+          <Slider label="Size" min={6} max={28} value={s.pageNumberSizePt} format={(v) => `${v} pt`} onChange={(pageNumberSizePt) => number({ pageNumberSizePt })} />
           <Labeled label="First number">
-            <input type="number" min={0} className={inputClass} value={num.start} onChange={(e) => setNum({ start: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
+            <input type="number" min={0} className={inputClass} value={s.pageNumberStart} onChange={(e) => number({ pageNumberStart: Math.max(0, Math.floor(Number(e.target.value) || 0)) })} />
           </Labeled>
-          <Toggle label="Skip the first page" checked={num.skipFirst} onChange={(skipFirst) => setNum({ skipFirst })} />
+          <Toggle label="Skip the first page" checked={s.pageNumberSkipFirst} onChange={(pageNumberSkipFirst) => number({ pageNumberSkipFirst })} />
         </div>
       )}
     </>

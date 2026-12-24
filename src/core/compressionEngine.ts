@@ -1,12 +1,12 @@
 import { decodePDFRawStream, PDFArray, PDFDict, PDFName, PDFNumber, PDFPageLeaf, PDFRawStream, PDFRef, PDFStream, type PDFContext, type PDFDocument, type PDFObject } from 'pdf-lib';
+import type { CompressionPreset } from '../types/pdf';
 import { disposeCanvas } from './canvasPool';
 import { canvasToBlob } from './pdfLoader';
 import { loadPdf, N, savePdf } from './pdfOps';
 import { multiply, type Matrix } from './coordinates';
 import type { JobContext } from '../workers/jobQueue';
 
-export type CompressionLevel = 'lossless' | 'high' | 'ebook' | 'screen';
-export const PRESETS: Record<CompressionLevel, { label: string; hint: string; dpi: number; quality: number }> = {
+export const PRESETS: Record<CompressionPreset, { label: string; hint: string; dpi: number; quality: number }> = {
   lossless: { label: 'Lossless', hint: 'Cleans up structure only. Images stay identical.', dpi: 0, quality: 0 },
   high: { label: 'High', hint: '220 DPI images. For printing.', dpi: 220, quality: 0.82 },
   ebook: { label: 'Ebook', hint: '150 DPI images. For email and reading.', dpi: 150, quality: 0.68 },
@@ -32,7 +32,7 @@ export function neverBloat(original: Uint8Array<ArrayBuffer>, candidate: Uint8Ar
     : { bytes: original, improved: false };
 }
 
-export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: CompressionLevel, job: JobContext): Promise<CompressionResult> {
+export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: CompressionPreset, job: JobContext): Promise<CompressionResult> {
   const doc = await loadPdf(original);
   let imagesTotal = 0;
   let imagesChanged = 0;

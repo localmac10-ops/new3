@@ -64,12 +64,12 @@ describe('scan filters', () => {
     expect(at(340, 64)).toBe(0);
   });
 
-  it('gray removes colour, colour keeps it', () => {
+  it('black and white removes colour, magic colour keeps it', () => {
     const px = new Uint8ClampedArray(W * H * 4).fill(255);
     for (let i = 0; i < W * 40 * 4; i += 4) px.set([200, 40, 40], i);
-    const gray = applyScanFilter(px.slice(), W, H, 'gray');
-    expect(gray[0] === gray[1] && gray[1] === gray[2]).toBe(true);
-    const color = applyScanFilter(px.slice(), W, H, 'color');
+    const bw = applyScanFilter(px.slice(), W, H, 'bw');
+    expect(bw[0] === bw[1] && bw[1] === bw[2]).toBe(true);
+    const color = applyScanFilter(px.slice(), W, H, 'magic');
     expect(color[0] - color[1]).toBeGreaterThan(80);
   });
 });

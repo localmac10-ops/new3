@@ -1,19 +1,20 @@
 import { useState } from 'react';
 import { Check, Download, Minimize2 } from 'lucide-react';
-import { PRESETS, SIZE_LIMITS, type CompressionLevel, type CompressionResult } from '../../core/compressionEngine';
+import type { CompressionPreset } from '../../types/pdf';
+import { PRESETS, SIZE_LIMITS, type CompressionResult } from '../../core/compressionEngine';
 import { compressCurrent, downloadBlob, useCompressed as applyCompressed } from '../../store/session';
 import { toast, useUi } from '../../store/uiStore';
 import { useDoc } from '../../store/documentStore';
 import { CompareLoupe } from './CompareLoupe';
 import { Button, cx, formatBytes, Hint } from '../ui';
 
-const LEVELS: CompressionLevel[] = ['lossless', 'high', 'ebook', 'screen'];
+const LEVELS: CompressionPreset[] = ['lossless', 'high', 'ebook', 'screen'];
 
 export default function CompressPanel() {
   const name = useDoc((s) => s.name);
   const content = useDoc((s) => s.content);
   const current = useUi((s) => s.currentPage);
-  const [level, setLevel] = useState<CompressionLevel>('ebook');
+  const [level, setLevel] = useState<CompressionPreset>('ebook');
   const [out, setOut] = useState<{ result: CompressionResult; original: Uint8Array<ArrayBuffer>; for: typeof content } | null>(null);
   const shown = out && out.for === content ? out : null; // edits make an old result stale
 

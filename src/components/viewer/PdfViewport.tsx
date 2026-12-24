@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
-import { useDoc } from '../../store/documentStore';
+import { usePages } from '../../store/documentStore';
 import { uiStore, useUi } from '../../store/uiStore';
 import { displaySize, pageRotation } from '../../core/coordinates';
 import { attachGestures } from '../../core/touchGestures';
@@ -16,7 +16,7 @@ const DOUBLE_TAP_ZOOM = 2.5;
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
 export function PdfViewport() {
-  const pages = useDoc((s) => s.content?.pages);
+  const pages = usePages();
   const zoom = useUi((s) => s.zoom);
   const scrollTo = useUi((s) => s.scrollTo);
   const { tier } = useProfile();
@@ -56,7 +56,7 @@ export function PdfViewport() {
     };
   }, [observer]);
 
-  const sizes = useMemo(() => (pages ?? []).map((p) => displaySize(p.view, pageRotation(p))), [pages]);
+  const sizes = useMemo(() => pages.map((p) => displaySize(p, pageRotation(p))), [pages]);
   const widest = Math.max(1, ...sizes.map((s) => s.w));
   const pad = desktop ? 48 : 12;
   const fit = Math.min(Math.max(80, width - pad * 2) / widest, desktop ? 1.5 : 3);
@@ -94,7 +94,7 @@ export function PdfViewport() {
       },
       onDoubleTap(x, y, target) {
         // While a tool is active, taps belong to it. In a form field they place the cursor.
-        if (uiStore.get().tool !== 'view' || target.closest('input,select,textarea,button')) return false;
+        if (uiStore.get().tool !== 'select' || target.closest('input,select,textarea,button')) return false;
         zoomAt(uiStore.get().zoom > 1.05 ? 1 : DOUBLE_TAP_ZOOM, x, y);
         return true;
       },

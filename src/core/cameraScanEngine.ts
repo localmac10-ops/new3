@@ -1,6 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
-import type { Rotation } from '../types/pdf';
-import type { ScanFilter } from '../types/workers';
+import type { Rotation, ScanFilter } from '../types/pdf';
 import { clampCanvasSize, getProfile } from './deviceTier';
 import { disposeCanvas } from './canvasPool';
 import type { CropBox } from './imageOps';
@@ -14,7 +13,7 @@ export const PAPER: Record<'a4' | 'letter', [number, number]> = { a4: [595.28, 8
 const MARGIN = 18;
 
 export interface ScanEdit {
-  filter: ScanFilter | 'none';
+  filter: ScanFilter;
   turn: Rotation;
   /** Cut from the turned image. */
   crop: CropBox;
@@ -82,7 +81,7 @@ export async function normalizePhoto(file: Blob): Promise<Blob> {
 /** Turns, crops and filters a capture, always starting from the untouched original. */
 export async function renderScan(original: Blob, { filter, turn, crop }: ScanEdit): Promise<Blob> {
   const uncut = turn === 0 && crop.w === 1 && crop.h === 1;
-  if (filter === 'none' && uncut) return original;
+  if (filter === 'original' && uncut) return original;
   const bmp = await createImageBitmap(original);
   const [fullW, fullH] = turn % 180 === 0 ? [bmp.width, bmp.height] : [bmp.height, bmp.width];
   const size = clampCanvasSize(fullW * crop.w, fullH * crop.h, Math.min(getProfile().maxCanvasPixels, 6_000_000));
@@ -97,7 +96,7 @@ export async function renderScan(original: Blob, { filter, turn, crop }: ScanEdi
     ctx.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
   }
   bmp.close();
-  if (filter === 'none') return encodeAndFree(canvas, 0.92);
+  if (filter === 'original') return encodeAndFree(canvas, 0.92);
   const r = await runImagePrep(takePixels(canvas), { op: 'scan', filter });
   const out = document.createElement('canvas');
   out.width = r.width;

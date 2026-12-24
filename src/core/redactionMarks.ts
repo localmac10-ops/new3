@@ -1,4 +1,4 @@
-import type { PageRef, Rect, RedactObject, TextLine } from '../types/pdf';
+import type { PageDescriptor, PdfRect, RedactionBox, TextLine } from '../types/pdf';
 import { contains, intersects, pageRotation, type Point } from './coordinates';
 import type { Glyph } from './glyphs';
 import { newId } from '../store/documentStore';
@@ -7,15 +7,16 @@ import { newId } from '../store/documentStore';
 export const BLEED_PT = 1.5;
 
 /** Words whose middle lies under a mark. */
-export function textUnder(lines: TextLine[], glyphs: Glyph[], rect: Rect): string {
+export function textUnder(lines: TextLine[], glyphs: Glyph[], rect: PdfRect): string {
   const near = lines.filter((l) => intersects(l.rect, rect));
   return findMatches(near, glyphs, /\S+/g)
-    .filter(({ rect: r }) => contains(rect, { x: r.x + r.w / 2, y: r.y + r.h / 2 }))
+    .filter(({ rect: r }) => contains(rect, { x: r.x + r.width / 2, y: r.y + r.height / 2 }))
     .map((m) => m.text).join(' ');
 }
 
-export function makeMark(page: PageRef, rect: Rect, text: string): RedactObject {
-  return { id: newId(), pageId: page.id, kind: 'redact', rot: pageRotation(page), rect, terms: text ? [text] : [] };
+/** `label` says how the mark came about. `matchedText` is what the audit looks for afterwards. */
+export function makeMark(page: PageDescriptor, rect: PdfRect, matchedText: string, label: string, fillColor: RedactionBox['fillColor']): RedactionBox {
+  return { id: newId(), pageId: page.id, rot: pageRotation(page), rect, fillColor, label, matchedText: matchedText || undefined };
 }
 
 /* ---------- Finding things to redact ---------- */
@@ -36,7 +37,7 @@ export function literalPattern(query: string): RegExp {
 const bare = (s: string) => s.normalize('NFKC').replace(/\s+/g, '');
 
 /** Box around drawn characters, a little larger than the letters so that no edge stays visible. */
-function boxAround(glyphs: Glyph[]): Rect {
+function boxAround(glyphs: Glyph[]): PdfRect {
   const points = glyphs.flatMap(({ from, to, size }) => {
     const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
     const along = { x: ((to.x - from.x) / length) * size, y: ((to.y - from.y) / length) * size };
@@ -46,12 +47,12 @@ function boxAround(glyphs: Glyph[]): Rect {
   const xs = points.map((p) => p.x);
   const ys = points.map((p) => p.y);
   const [x, y] = [Math.min(...xs), Math.min(...ys)];
-  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
 /** Areas of a page matching a pattern. If the letters of a match cannot be located, its whole line is covered. */
-export function findMatches(lines: TextLine[], glyphs: Glyph[], re: RegExp): { rect: Rect; text: string }[] {
-  const out: { rect: Rect; text: string }[] = [];
+export function findMatches(lines: TextLine[], glyphs: Glyph[], re: RegExp): { rect: PdfRect; text: string }[] {
+  const out: { rect: PdfRect; text: string }[] = [];
   for (const line of lines) {
     const matches = [...line.text.matchAll(re)].filter((m) => m[0].trim());
     if (!matches.length) continue;

@@ -12,7 +12,7 @@ import { ToolPanel } from './ToolPanel';
 import { useIsDesktop } from '../hooks';
 
 /** Tools used mostly on the page itself start with a low sheet. */
-const LOW: ToolId[] = ['annotate', 'text', 'forms'];
+const LOW: ToolId[] = ['annotate', 'text', 'form'];
 const SHEET_PAD: Record<Snap, string> = { peek: '24vh', half: '50vh', full: '50vh' };
 
 export default function Workspace({ onOpen }: { onOpen(): void }) {
@@ -36,26 +36,26 @@ export default function Workspace({ onOpen }: { onOpen(): void }) {
   }, [desktop, selected]);
 
   const slot = DOCK.find((d) => d.tools.includes(tool));
-  const stage = tool === 'organize' ? <OrganizeGrid /> : <PdfViewport />;
+  const stage = tool === 'pages' ? <OrganizeGrid /> : <PdfViewport />;
   if (desktop) {
     return (
       <main className="flex min-h-0 flex-1">
         <ToolRail onOpen={onOpen} />
         {stage}
-        {tool !== 'organize' && <DesktopSidebar />}
+        {tool !== 'pages' && <DesktopSidebar />}
       </main>
     );
   }
   const style = {
     '--nav-h': 'calc(61px + env(safe-area-inset-bottom))',
-    '--sheet-pad': tool === 'view' ? '0px' : SHEET_PAD[snap],
+    '--sheet-pad': tool === 'select' ? '0px' : SHEET_PAD[snap],
   } as React.CSSProperties;
   return (
     <main className="flex min-h-0 flex-1 flex-col" style={style}>
       {stage}
       {slot && (
         <BottomSheet
-          key={slot.label} title={toolInfo(tool).label} initial={snap} aboveNav onClose={() => setTool('view')}
+          key={slot.label} title={toolInfo(tool).label} initial={snap} aboveNav onClose={() => setTool('select')}
           tabs={slot.tools.length > 1 && (
             <h2 className="-ml-2 flex text-base font-semibold">
               {slot.tools.map((id) => (

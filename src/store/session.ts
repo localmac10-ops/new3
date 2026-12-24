@@ -1,15 +1,16 @@
 /** Document-level actions: open, merge, rebuild, export, recover. */
-import type { DocContent, PageRef, Rect, SourceMeta } from '../types/pdf';
+import type { CompressionPreset, DocContent, PageDescriptor, RedactionAuditResult, RedactionBox, SourceMeta } from '../types/pdf';
 import {
-  closeDocument, commit, docStore, NO_STAMPS, openContent, referencedBlobKeys, registerSource, requireContent, setPages,
+  closeDocument, commit, commitRedactions, docStore, forgetHistory, openContent, referencedBlobKeys, registerSource, requireContent, withUsedSources,
 } from './documentStore';
+import { hasNumbers } from '../core/stampLayout';
+import { liveMarks, livePages, untouched } from '../core/docContent';
 import { setTool, toast, uiStore } from './uiStore';
 import { deleteBlob, deleteDraft, getBytes, listDrafts, pruneStorage, saveSession, type SavedSession } from '../core/storage';
 import { importPdf, PasswordCancelled, releaseUnusedDocs, type AskPassword, type LoadedSource } from '../core/pdfLoader';
 import { isAbort, runJob, type JobContext } from '../workers/jobQueue';
 import type { ExportOptions } from '../core/pdfExporter';
-import type { AuditReport } from '../core/redactionEngine';
-import type { CompressionLevel, CompressionResult } from '../core/compressionEngine';
+import type { CompressionResult } from '../core/compressionEngine';
 import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
 import type { PaperSize } from '../core/cameraScanEngine';
 
@@ -42,8 +43,12 @@ const askFor = (name: string): AskPassword => (retry) =>
     });
   });
 
-function contentOf({ source, pages }: LoadedSource): DocContent {
-  return { sources: { [source.id]: source }, primaryId: source.id, pages, objects: [], formValues: {}, stamps: NO_STAMPS };
+const contentOf = (source: SourceMeta): DocContent => untouched({ [source.id]: source }, source.id);
+
+/** Adds the pages of another file at the end. */
+function appendSource(label: string, source: SourceMeta): void {
+  registerSource(source);
+  commit(label, [{ kind: 'APPEND_PAGES', pages: source.pages }]);
 }
 
 const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
@@ -77,12 +82,11 @@ export async function openFiles(files: File[], mode: 'open' | 'append'): Promise
         const loaded = await loadFile(file, job);
         if (mode === 'open' && i === 0) {
           await keepAsDraft();
-          openContent(baseName(file.name.replace(/\.(jpe?g|png|webp)$/i, '')), contentOf(loaded));
+          openContent(baseName(file.name.replace(/\.(jpe?g|png|webp)$/i, '')), contentOf(loaded.source));
           uiStore.set({ selectedId: null, currentPage: 0, zoom: 1 });
           await tidy();
         } else {
-          registerSource(loaded.source);
-          setPages('Add pages', [...requireContent().pages, ...loaded.pages]);
+          appendSource('Add pages', loaded.source);
         }
       });
     }),
@@ -99,7 +103,7 @@ export async function goHome(): Promise<void> {
   await attempt(async () => {
     await keepAsDraft();
     closeDocument();
-    setTool('view');
+    setTool('select');
     await tidy();
   });
 }
@@ -113,14 +117,14 @@ export async function closeAndForget(): Promise<void> {
   const { id } = docStore.get();
   clearTimeout(timer);
   closeDocument();
-  setTool('view');
+  setTool('select');
   await forgetDraft(id);
 }
 
 /** Frees storage: drops undo copies and every draft except the open document. */
 export async function clearOldCopies(): Promise<void> {
   const { id, content } = docStore.get();
-  if (content) docStore.set({ undo: [], redo: [] });
+  if (content) forgetHistory();
   for (const d of await listDrafts()) if (d.id !== id) await deleteDraft(d.id);
   await tidy();
 }
@@ -128,12 +132,9 @@ export async function clearOldCopies(): Promise<void> {
 /* ---------- Rebuilding ---------- */
 
 function isPristine(c: DocContent): boolean {
-  const src = c.sources[c.primaryId];
-  return (
-    c.objects.length === 0 && Object.keys(c.formValues).length === 0 && !c.stamps.watermark && !c.stamps.numbering &&
-    c.pages.length === src?.pageCount &&
-    c.pages.every((p, i) => p.sourceId === c.primaryId && p.sourceIndex === i && p.rotation === 0)
-  );
+  const own = c.sources[c.primaryId]?.pages;
+  const items = c.redactions.length + c.textEdits.length + c.annotations.length + c.formFields.length + c.signatures.length;
+  return items === 0 && !c.stamps.watermarkText && !hasNumbers(c.stamps) && c.pages.length === own?.length && c.pages.every((p, i) => p === own[i]);
 }
 
 /** Current document as PDF bytes. An unedited file comes back byte for byte. */
@@ -143,29 +144,20 @@ async function currentBytes(content: DocContent, opts: ExportOptions = {}): Prom
   return buildPdf(content, readSource, opts);
 }
 
-/** Replaces the document by new bytes. Undoable changes keep the old file on disk, never in memory. */
-async function replaceDocument(bytes: Uint8Array, label: string, undoable: boolean): Promise<void> {
-  const { name, id } = docStore.get();
-  const before = requireContent();
-  const loaded = await importPdf(bytes, name);
-  const after = contentOf(loaded);
-  if (undoable) commit(label, [{ t: 'base', before, after }]);
-  else {
-    const old = referencedBlobKeys();
-    openContent(name, after, true, id);
-    // The autosave is debounced; overwrite the old recovery record right now.
-    await saveSession(snapshot(after, true)).catch(() => undefined);
-    for (const key of old) await deleteBlob(key);
-  }
+/** Replaces the document by new bytes. Undoable: the old file stays on disk, never in memory. */
+async function replaceDocument(bytes: Uint8Array, label: string): Promise<void> {
+  const { source } = await importPdf(bytes, docStore.get().name);
+  registerSource(source);
+  commit(label, [{ kind: 'REPLACE_SOURCE', newSourceDocId: source.id }]);
   await tidy();
 }
 
 /** Writes all pending edits into a temporary file that engines can render from. */
-async function withBakedCopy<T>(content: DocContent, work: (bytes: Uint8Array<ArrayBuffer>, pages: PageRef[]) => Promise<T>): Promise<T> {
+async function withBakedCopy<T>(content: DocContent, work: (bytes: Uint8Array<ArrayBuffer>, pages: PageDescriptor[]) => Promise<T>): Promise<T> {
   const bytes = await currentBytes(content);
   const temp = await importPdf(bytes.slice(), 'working copy');
   try {
-    return await work(bytes, temp.pages);
+    return await work(bytes, temp.source.pages);
   } finally {
     await releaseUnusedDocs();
     await deleteBlob(temp.source.blobKey);
@@ -174,44 +166,46 @@ async function withBakedCopy<T>(content: DocContent, work: (bytes: Uint8Array<Ar
 
 /* ---------- Tools that rewrite the file ---------- */
 
-export function countMarks(c: DocContent | null): number {
-  return c ? c.objects.filter((o) => o.kind === 'redact').length : 0;
-}
+export const countMarks = (c: DocContent | null): number => (c ? liveMarks(c).length : 0);
 
-export async function redactDocument(dpi: number): Promise<AuditReport | undefined> {
+export async function redactDocument(dpi: number): Promise<RedactionAuditResult | undefined> {
   return attempt(() =>
     runJob('Redacting', async (job) => {
       const content = requireContent();
-      const marks = new Map<number, Rect[]>();
-      const terms: string[] = [];
-      for (const o of content.objects) {
-        if (o.kind !== 'redact') continue;
-        const index = content.pages.findIndex((p) => p.id === o.pageId);
-        if (index < 0) continue;
-        marks.set(index, [...(marks.get(index) ?? []), o.rect]);
-        terms.push(...o.terms);
-      }
+      const marks = new Map<number, RedactionBox[]>();
+      livePages(content).forEach((p, i) => {
+        const here = content.redactions.filter((r) => r.pageId === p.id);
+        if (here.length) marks.set(i, here);
+      });
       if (marks.size === 0) throw new Error('Mark at least one area first.');
       const engine = await import('../core/redactionEngine');
-      const plan = { marks, terms };
+      const plan = { marks };
       job.detail('Preparing');
-      const rest = { ...content, objects: content.objects.filter((o) => o.kind !== 'redact') };
-      const output = await withBakedCopy(rest, async (bytes, pages) => {
+      let dpiUsed = dpi;
+      const output = await withBakedCopy({ ...content, redactions: [] }, async (bytes, pages) => {
         const burned = new Map<number, Uint8Array>();
-        await job.each([...marks], async ([index, rects]) => {
+        await job.each([...marks], async ([index, boxes]) => {
           job.detail(`Burning in page ${index + 1}`);
-          burned.set(index, await engine.burnPageImage(pages[index], rects, dpi));
+          const done = await engine.burnPageImage(pages[index], boxes, dpi);
+          burned.set(index, done.jpeg);
+          dpiUsed = Math.min(dpiUsed, done.dpi);
         });
         return engine.applyRedactions(bytes, plan, burned);
       });
       job.detail('Auditing the result');
-      const report = await engine.auditRedaction(output, plan, engine.brightestInside);
-      if (!report.passed) {
-        const why = report.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ');
+      const audit = await engine.auditRedaction(output, plan, dpiUsed, engine.extremesInside);
+      if (!audit.passed) {
+        const why = audit.checks.filter((c) => !c.ok).map((c) => c.detail).join('; ');
         throw new Error(`The audit found leftovers, so nothing was changed: ${why}`);
       }
-      await replaceDocument(output, 'Redact', false);
-      return report;
+      const { source } = await importPdf(output, docStore.get().name);
+      const old = referencedBlobKeys();
+      commitRedactions(source, [...marks.values()].flat().map((m) => m.id), audit);
+      // The autosave is debounced; overwrite the old recovery record right now.
+      await saveSession(snapshot(requireContent(), true)).catch(() => undefined);
+      for (const key of old) await deleteBlob(key);
+      await tidy();
+      return audit;
     }),
   );
 }
@@ -223,13 +217,13 @@ export async function ocrCurrent(targets: number[], opts: OcrOptions): Promise<O
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
       const { ocrDocument } = await import('../core/ocrEngine');
       const out = await withBakedCopy(content, (bytes, pages) => ocrDocument(bytes, pages, targets, opts, job));
-      if (out.pagesDone > 0) await replaceDocument(out.bytes.slice(), 'Add text layer', true);
+      if (out.pagesDone > 0) await replaceDocument(out.bytes.slice(), 'Add text layer');
       return out;
     }),
   );
 }
 
-export async function compressCurrent(level: CompressionLevel): Promise<{ result: CompressionResult; original: Uint8Array<ArrayBuffer> } | undefined> {
+export async function compressCurrent(level: CompressionPreset): Promise<{ result: CompressionResult; original: Uint8Array<ArrayBuffer> } | undefined> {
   return attempt(() =>
     runJob('Compressing', async (job) => {
       const content = requireContent();
@@ -242,7 +236,7 @@ export async function compressCurrent(level: CompressionLevel): Promise<{ result
 }
 
 export const useCompressed = (bytes: Uint8Array) =>
-  attempt(() => runJob('Applying', () => replaceDocument(bytes.slice(), 'Compress', true)));
+  attempt(() => runJob('Applying', () => replaceDocument(bytes.slice(), 'Compress')));
 
 export async function openImagesAsPdf(images: Blob[], paper: PaperSize, name: string, mode: 'open' | 'append'): Promise<boolean> {
   const ok = await attempt(() =>
@@ -250,11 +244,10 @@ export async function openImagesAsPdf(images: Blob[], paper: PaperSize, name: st
       const { imagesToPdf } = await import('../core/cameraScanEngine');
       const loaded = await importPdf(await imagesToPdf(images, paper, job), `${name}.pdf`);
       if (mode === 'append') {
-        registerSource(loaded.source);
-        setPages('Add scan', [...requireContent().pages, ...loaded.pages]);
+        appendSource('Add scan', loaded.source);
       } else {
         await keepAsDraft();
-        openContent(name, contentOf(loaded), true);
+        openContent(name, contentOf(loaded.source), true);
         await tidy();
       }
       return true;
@@ -301,7 +294,7 @@ let lastSaved: { content: DocContent; dirty: boolean } | null = null;
 
 function snapshot(content: DocContent, open: boolean): SavedSession {
   const { id, name, dirty } = docStore.get();
-  return { id, name, content, dirty, open, savedAt: Date.now() };
+  return { id, name, content: withUsedSources(content), dirty, open, savedAt: Date.now() };
 }
 
 /** Saves the open document before something else takes its place. Throws if the device cannot store it. */
@@ -348,7 +341,7 @@ export async function exportPageImages(format: 'jpeg' | 'png', name: string, sel
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
       const { pagesToImages } = await import('../core/organizerEngine');
       return withBakedCopy(content, (_bytes, pages) =>
-        pagesToImages(pages.filter((_, i) => selected.size === 0 || selected.has(content.pages[i].id)), format, 150, name, job),
+        pagesToImages(pages.filter((_, i) => selected.size === 0 || selected.has(livePages(content)[i].id)), format, 150, name, job),
       );
     }),
   );

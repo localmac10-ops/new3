@@ -45,7 +45,7 @@ export async function ocrPackReady(): Promise<boolean> {
 /** Starts the engine once, which pulls exactly the files this CPU needs through the service worker. */
 export async function downloadOcrPack(step: (text: string) => void): Promise<void> {
   const { startOcr, stopOcr } = await import('../workers/ocr.worker');
-  await startOcr(['hin', 'eng'], step);
+  await startOcr('eng+hin', step);
   await stopOcr();
   for (const f of FONTS) await getModel(f);
 }

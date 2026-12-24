@@ -11,12 +11,12 @@ export interface ToolInfo {
 }
 
 export const TOOLS: ToolInfo[] = [
-  { id: 'view', label: 'Read', icon: Hand, blurb: 'Scroll, zoom and fill in forms' },
-  { id: 'organize', label: 'Pages', icon: Files, blurb: 'Merge, split, reorder, rotate' },
+  { id: 'select', label: 'Read', icon: Hand, blurb: 'Scroll, zoom and fill in forms' },
+  { id: 'pages', label: 'Pages', icon: Files, blurb: 'Merge, split, reorder, rotate' },
   { id: 'text', label: 'Edit text', icon: Type, blurb: 'Rewrite a line or add new text' },
   { id: 'annotate', label: 'Mark up', icon: Highlighter, blurb: 'Highlight, draw, leave notes' },
   { id: 'sign', label: 'Sign', icon: PenLine, blurb: 'Draw or photograph a signature' },
-  { id: 'forms', label: 'Forms', icon: TextCursorInput, blurb: 'Fill fields or create new ones' },
+  { id: 'form', label: 'Forms', icon: TextCursorInput, blurb: 'Fill fields or create new ones' },
   { id: 'redact', label: 'Redact', icon: EyeOff, blurb: 'Remove text for good, then verify' },
   { id: 'ocr', label: 'OCR', icon: ScanText, blurb: 'Make scans searchable, Hindi and English' },
   { id: 'compress', label: 'Compress', icon: Minimize2, blurb: 'Shrink to fit an upload limit' },
@@ -26,9 +26,9 @@ export const TOOLS: ToolInfo[] = [
 
 /** The phone dock: six slots, the first tool of each opens by default. Scanning starts from Pages. */
 export const DOCK: { label: string; tools: ToolId[] }[] = [
-  { label: 'Pages', tools: ['organize', 'stamp'] },
+  { label: 'Pages', tools: ['pages', 'stamp'] },
   { label: 'Edit', tools: ['text', 'annotate'] },
-  { label: 'Sign', tools: ['sign', 'forms'] },
+  { label: 'Sign', tools: ['sign', 'form'] },
   { label: 'Redact', tools: ['redact'] },
   { label: 'OCR', tools: ['ocr'] },
   { label: 'Compress', tools: ['compress'] },

@@ -1,6 +1,11 @@
+import type { InlineTextEdit } from '../types/pdf';
+import { visualSize } from './coordinates';
+
 export type Measure = (text: string, size: number) => number;
 
 export const LINE_HEIGHT = 1.2;
+/** Distance from the top of a line to its baseline, in font sizes. */
+export const BASELINE = 0.95;
 
 /** Greedy word wrap. Words wider than the box break between characters. */
 export function wrapText(text: string, maxWidth: number, size: number, measure: Measure): string[] {
@@ -48,15 +53,20 @@ export function fitText(
   box: { w: number; h: number },
   wantedSize: number,
   measure: Measure,
+  lineHeight = LINE_HEIGHT,
   minSize = 4,
 ): FitResult {
   let size = wantedSize;
   for (;;) {
     const lines = wrapText(text, box.w, size, measure);
-    const height = lines.length * size * LINE_HEIGHT;
+    const height = lines.length * size * lineHeight;
     // Half a point of slack absorbs rounding in measured boxes.
     if (height <= box.h + 0.5) return { lines, size, height, overflow: false };
     if (size <= minSize) return { lines, size, height, overflow: true };
     size = Math.max(minSize, size - Math.max(0.25, size * 0.04));
   }
 }
+
+/** Even the smallest font leaves lines outside the box. */
+export const overflows = (o: InlineTextEdit) =>
+  o.lines.length * o.fittedSizePt * o.lineHeightMultiplier > visualSize(o.rect, o.rot).h + 0.5;

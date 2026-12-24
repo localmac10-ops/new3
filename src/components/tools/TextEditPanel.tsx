@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bold, Highlighter, Italic, MousePointer2, PenLine, StickyNote } from 'lucide-react';
-import type { FontKind, TextObject } from '../../types/pdf';
-import { requireContent, updateObject } from '../../store/documentStore';
+import type { FontFamily, InlineTextEdit } from '../../types/pdf';
+import { requireContent, updateItems } from '../../store/documentStore';
 import { uiStore, useUi, type AnnotateMode } from '../../store/uiStore';
 import { attempt } from '../../store/session';
 import { HIGHLIGHT_COLORS, INK_COLORS } from '../../core/annotationEngine';
-import { cx, Hint, IconButton, inputClass, Labeled, Segmented, Slider, Swatches } from '../ui';
+import { overflows } from '../../core/textLayout';
+import { cx, Hint, IconButton, inputClass, Labeled, Segmented, Slider, Swatches, Toggle } from '../ui';
 import { DeleteSelected, useSelected } from './selection';
 
 /* ---------- Text ---------- */
 
 export function TextPanel() {
   const mode = useUi((s) => s.textMode);
-  const selected = useSelected('text') as TextObject | null;
+  const selected = useSelected('textEdits');
   return (
     <>
       <Segmented label="Text mode" value={mode} onChange={(textMode) => uiStore.set({ textMode, selectedId: null })}
@@ -24,8 +25,8 @@ export function TextPanel() {
   );
 }
 
-function TextEditor({ object }: { object: TextObject }) {
-  const [text, setText] = useState(object.text);
+function TextEditor({ object }: { object: InlineTextEdit }) {
+  const [text, setText] = useState(object.newText);
   const [missing, setMissing] = useState<string[]>([]);
   const area = useRef<HTMLTextAreaElement>(null);
   const run = useRef(0);
@@ -34,46 +35,54 @@ function TextEditor({ object }: { object: TextObject }) {
     area.current?.select();
   }, []);
 
-  const change = (patch: Partial<TextObject>) => {
+  const change = (patch: Partial<InlineTextEdit>) => {
     const ticket = ++run.current;
     void attempt(async () => {
       const engine = await import('../../core/textEditEngine');
       const { unsupportedChars } = await import('../../core/fontEngine');
-      const now = requireContent().objects.find((o) => o.id === object.id);
+      const now = requireContent().textEdits.find((o) => o.id === object.id);
       const page = requireContent().pages.find((p) => p.id === object.pageId);
-      if (!now || now.kind !== 'text' || !page) return;
+      if (!now || !page) return;
       const next = await engine.relayout({ ...now, ...patch }, page);
-      if (patch.text !== undefined) setMissing(await unsupportedChars(patch.text));
+      setMissing(await unsupportedChars(next.newText, next.fontFamily));
       // Typing is faster than measuring: only the newest result counts.
-      if (ticket === run.current) updateObject('Edit text', next, `text:${object.id}`);
+      if (ticket === run.current) updateItems('Edit text', [{ layer: 'textEdits', item: next }], `text:${object.id}`);
     });
   };
+  const oneStyle = object.fontFamily === 'NotoSans'; // only the regular weight is bundled
   return (
     <div className="space-y-4">
       <Labeled label="Text">
         <textarea ref={area} rows={3} className={cx(inputClass, 'resize-y')} value={text}
           onChange={(e) => {
             setText(e.target.value);
-            change({ text: e.target.value });
+            change({ newText: e.target.value });
           }} />
       </Labeled>
       <p className="text-[13px] tabular-nums text-fog-400" data-testid="wrap-preview">
-        Wraps to {object.lines.length} line{object.lines.length === 1 ? '' : 's'} at {object.size.toFixed(1)} pt
+        Wraps to {object.lines.length} line{object.lines.length === 1 ? '' : 's'} at {object.fittedSizePt.toFixed(1)} pt
       </p>
       {missing.length > 0 && <p role="alert" className="text-[13px] text-red-soft">No bundled font can draw: {missing.join(' ')}</p>}
       <div className="flex items-center gap-2">
-        <select aria-label="Font" className={inputClass} value={object.font} onChange={(e) => change({ font: e.target.value as FontKind })}>
-          <option value="sans">Helvetica</option>
-          <option value="serif">Times</option>
-          <option value="mono">Courier</option>
+        <select aria-label="Font" className={inputClass} value={object.fontFamily} onChange={(e) => {
+          const fontFamily = e.target.value as FontFamily;
+          change(fontFamily === 'NotoSans' ? { fontFamily, bold: false, italic: false } : { fontFamily });
+        }}>
+          <option value="Helvetica">Helvetica</option>
+          <option value="TimesRoman">Times</option>
+          <option value="Courier">Courier</option>
+          <option value="NotoSans">Noto Sans</option>
         </select>
-        <IconButton icon={Bold} label="Bold" active={object.bold} onClick={() => change({ bold: !object.bold })} />
-        <IconButton icon={Italic} label="Italic" active={object.italic} onClick={() => change({ italic: !object.italic })} />
+        <IconButton icon={Bold} label="Bold" active={object.bold} disabled={oneStyle} onClick={() => change({ bold: !object.bold })} />
+        <IconButton icon={Italic} label="Italic" active={object.italic} disabled={oneStyle} onClick={() => change({ italic: !object.italic })} />
       </div>
-      <Slider label="Size" min={5} max={72} step={0.5} value={object.wantedSize} onChange={(wantedSize) => change({ wantedSize })}
-        format={(v) => (object.size < v - 0.05 ? `${v} pt, shrunk to ${object.size.toFixed(1)}` : `${v} pt`)} />
-      <Swatches label="Text colour" colors={['#111827', '#E5283C', '#1C4ED8', '#FFFFFF']} value={object.color} onChange={(color) => change({ color })} />
-      {object.cover && <Hint>The old text is covered, not deleted, and can still be copied. Use Redact for anything secret.</Hint>}
+      <Slider label="Size" min={5} max={72} step={0.5} value={object.fontSizePt} onChange={(fontSizePt) => change({ fontSizePt })}
+        format={(v) => (object.fittedSizePt < v - 0.05 ? `${v} pt, shrunk to ${object.fittedSizePt.toFixed(1)}` : `${v} pt`)} />
+      <Slider label="Line spacing" min={1} max={2} step={0.05} value={object.lineHeightMultiplier} format={(v) => v.toFixed(2)} onChange={(lineHeightMultiplier) => change({ lineHeightMultiplier })} />
+      <Toggle label="Grow with the text" hint="Off keeps the box size, and the text shrinks to fit" checked={object.autoExpandHeight} onChange={(autoExpandHeight) => change({ autoExpandHeight })} />
+      {overflows(object) && <p role="alert" className="text-[13px] text-red-soft">The text does not fit. Make the box larger or the text shorter.</p>}
+      <Swatches label="Text colour" colors={['#111827', '#E5283C', '#1C4ED8', '#FFFFFF']} value={object.textColorHex} onChange={(textColorHex) => change({ textColorHex })} />
+      {!object.isNewBlock && <Hint>The old text is covered, not deleted, and can still be copied. Use Redact for anything secret.</Hint>}
       <DeleteSelected id={object.id} />
     </div>
   );
@@ -81,12 +90,17 @@ function TextEditor({ object }: { object: TextObject }) {
 
 /* ---------- Mark up ---------- */
 
+const percent = (v: number) => `${Math.round(v * 100)}%`;
+
 export function AnnotatePanel() {
   const mode = useUi((s) => s.annotateMode);
   const highlight = useUi((s) => s.highlightColor);
   const ink = useUi((s) => s.inkColor);
   const width = useUi((s) => s.inkWidth);
-  const note = useSelected('note');
+  const selected = useSelected('annotations');
+  const note = selected?.kind === 'note' ? selected : null;
+  const highlightOpacity = useUi((s) => s.highlightOpacity);
+  const inkOpacity = useUi((s) => s.inkOpacity);
   return (
     <>
       <Segmented<AnnotateMode> label="Mark up mode" value={mode} onChange={(annotateMode) => uiStore.set({ annotateMode, selectedId: null })}
@@ -97,6 +111,7 @@ export function AnnotatePanel() {
       {mode === 'highlight' && (
         <>
           <Swatches label="Highlight colour" colors={HIGHLIGHT_COLORS} value={highlight} onChange={(highlightColor) => uiStore.set({ highlightColor })} />
+          <Slider label="Opacity" min={0.1} max={1} step={0.05} value={highlightOpacity} format={percent} onChange={(v) => uiStore.set({ highlightOpacity: v })} />
           <Hint>Drag across text. The highlight snaps to the lines you touch.</Hint>
         </>
       )}
@@ -104,15 +119,16 @@ export function AnnotatePanel() {
         <>
           <Swatches label="Pen colour" colors={INK_COLORS} value={ink} onChange={(inkColor) => uiStore.set({ inkColor })} />
           <Slider label="Thickness" min={0.5} max={12} step={0.5} value={width} format={(v) => `${v} pt`} onChange={(inkWidth) => uiStore.set({ inkWidth })} />
+          <Slider label="Opacity" min={0.1} max={1} step={0.05} value={inkOpacity} format={percent} onChange={(v) => uiStore.set({ inkOpacity: v })} />
         </>
       )}
       {mode === 'select' && <Hint>Tap a drawing or note to move or delete it.</Hint>}
       {mode === 'note' && !note && <Hint>Tap the page to drop a note.</Hint>}
-      {note && note.kind === 'note' && (
+      {note && (
         <div className="space-y-4">
           <Labeled label="Note">
-            <textarea key={note.id} autoFocus rows={3} className={inputClass} placeholder="Write a comment" value={note.text}
-              onChange={(e) => updateObject('Edit note', { ...note, text: e.target.value }, `note:${note.id}`)} />
+            <textarea key={note.id} autoFocus rows={3} className={inputClass} placeholder="Write a comment" value={note.noteText}
+              onChange={(e) => updateItems('Edit note', [{ layer: 'annotations', item: { ...note, noteText: e.target.value } }], `note:${note.id}`)} />
           </Labeled>
           <DeleteSelected id={note.id} />
         </div>

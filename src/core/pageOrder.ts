@@ -1,8 +1,7 @@
-import type { PageRef, Rotation } from '../types/pdf';
-import { normalizeRotation } from './coordinates';
+import type { DocDelta, PageDescriptor } from '../types/pdf';
 import { newId } from '../store/documentStore';
 
-export function movePages(pages: PageRef[], ids: Set<string>, toIndex: number): PageRef[] {
+export function movePages(pages: PageDescriptor[], ids: Set<string>, toIndex: number): PageDescriptor[] {
   const moving = pages.filter((p) => ids.has(p.id));
   const before = pages.slice(0, toIndex).filter((p) => !ids.has(p.id));
   const after = pages.slice(toIndex).filter((p) => !ids.has(p.id));
@@ -10,19 +9,22 @@ export function movePages(pages: PageRef[], ids: Set<string>, toIndex: number): 
 }
 
 /** Moves the selection one step, keeping its order. */
-export function nudgePages(pages: PageRef[], ids: Set<string>, dir: -1 | 1): PageRef[] {
+export function nudgePages(pages: PageDescriptor[], ids: Set<string>, dir: -1 | 1): PageDescriptor[] {
   const first = pages.findIndex((p) => ids.has(p.id));
   const last = pages.findLastIndex((p) => ids.has(p.id));
   if (first < 0) return pages;
   return movePages(pages, ids, dir < 0 ? Math.max(0, first - 1) : Math.min(pages.length, last + 2));
 }
 
-export function rotatePages(pages: PageRef[], ids: Set<string>, by: Rotation): PageRef[] {
-  return pages.map((p) => (ids.has(p.id) ? { ...p, rotation: normalizeRotation(p.rotation + by) } : p));
-}
+export const rotateDeltas = (ids: Set<string>, deltaDeg: 90 | -90): DocDelta[] => [...ids].map((pageId) => ({ kind: 'ROTATE_PAGE', pageId, deltaDeg }));
+export const deleteDeltas = (ids: Set<string>): DocDelta[] => [...ids].map((pageId) => ({ kind: 'DELETE_PAGE', pageId }));
 
-export function duplicatePages(pages: PageRef[], ids: Set<string>): PageRef[] {
-  return pages.flatMap((p) => (ids.has(p.id) ? [p, { ...p, id: newId() }] : [p]));
+/** Every copy goes right after its page. `all` is the document's full list, deleted pages included. */
+export function duplicateDeltas(all: PageDescriptor[], ids: Set<string>): DocDelta[] {
+  // Last page first: a copy must not shift the pages still to be copied.
+  return all.flatMap((p, insertAfterIndex): DocDelta[] =>
+    ids.has(p.id) ? [{ kind: 'DUPLICATE_PAGE', sourcePageId: p.id, newPage: { ...p, id: newId() }, insertAfterIndex }] : [],
+  ).reverse();
 }
 
 /** Parses "1-3, 5, 8-" into zero-based page lists, one per comma-separated part. */

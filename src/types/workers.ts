@@ -1,8 +1,11 @@
-export type ScanFilter = 'color' | 'gray' | 'bw';
+import type { OcrLanguage, ScanFilter } from './pdf';
+
+/** `original` never reaches the worker. */
+export type AppliedFilter = Exclude<ScanFilter, 'original'>;
 
 export type ImagePrepOp =
   | { op: 'ocr' }
-  | { op: 'scan'; filter: ScanFilter }
+  | { op: 'scan'; filter: AppliedFilter }
   | { op: 'signature' };
 
 export type ImagePrepRequest = ImagePrepOp & {
@@ -26,7 +29,8 @@ export type ImagePrepResponse =
     }
   | { id: number; ok: false; error: string };
 
-export type OcrLang = 'eng' | 'hin';
+/** One language model. */
+export type OcrLang = Exclude<OcrLanguage, 'eng+hin'>;
 
 /** One recognised word. Points are in the pixels of the image that was passed in, before deskew. */
 export interface OcrWord {

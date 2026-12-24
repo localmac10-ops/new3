@@ -1,9 +1,8 @@
-import type { FieldType } from '../types/pdf';
-import type { SavedSignature } from '../core/storage';
+import type { ActiveTool, FieldType, RedactionBox, SavedSignature } from '../types/pdf';
 import { createStore, useStore } from './createStore';
 
-export type ToolId =
-  | 'view' | 'organize' | 'text' | 'annotate' | 'sign' | 'forms' | 'redact' | 'ocr' | 'compress' | 'stamp' | 'scan';
+/** The contract's tools, and four with a panel of their own. */
+export type ToolId = ActiveTool | 'annotate' | 'sign' | 'stamp' | 'scan';
 
 export type AnnotateMode = 'highlight' | 'pen' | 'note' | 'select';
 export type FormMode = 'fill' | FieldType;
@@ -26,6 +25,9 @@ export interface UiState {
   highlightColor: string;
   inkColor: string;
   inkWidth: number;
+  highlightOpacity: number;
+  inkOpacity: number;
+  redactFill: RedactionBox['fillColor'];
   textMode: 'edit' | 'add';
   formMode: FormMode;
   /** Signature waiting to be placed with a tap. */
@@ -35,8 +37,9 @@ export interface UiState {
 }
 
 export const uiStore = createStore<UiState>({
-  tool: 'view', modal: null, selectedId: null, zoom: 1, currentPage: 0, scrollTo: null,
-  annotateMode: 'highlight', highlightColor: '#FFE066', inkColor: '#E5283C', inkWidth: 2, textMode: 'edit',
+  tool: 'select', modal: null, selectedId: null, zoom: 1, currentPage: 0, scrollTo: null,
+  annotateMode: 'highlight', highlightColor: '#FFE066', inkColor: '#E5283C', inkWidth: 2, highlightOpacity: 1, inkOpacity: 1,
+  redactFill: '#000000', textMode: 'edit',
   formMode: 'fill', pendingSignature: null, password: null, toasts: [],
 });
 export const useUi = <R,>(select: (s: UiState) => R): R => useStore(uiStore, select);

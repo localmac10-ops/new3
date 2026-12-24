@@ -2,7 +2,8 @@
 import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { readFile } from 'node:fs/promises';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import type { DocContent, PageRef } from '../types/pdf';
+import type { DocContent, PageDescriptor, SourceMeta } from '../types/pdf';
+import { untouched } from '../core/docContent';
 import { setFontLoader } from '../core/fontEngine';
 import type { JobContext } from '../workers/jobQueue';
 
@@ -22,8 +23,8 @@ export const job: JobContext = {
   },
 };
 
-export function pageRef(patch: Partial<PageRef> = {}): PageRef {
-  return { id: 'p1', sourceId: 'a', sourceIndex: 0, view: [0, 0, 600, 800], userUnit: 1, baseRotation: 0, rotation: 0, ...patch };
+export function pageRef(patch: Partial<PageDescriptor> = {}): PageDescriptor {
+  return { id: 'p1', sourceDocId: 'a', sourcePageIndex: 0, view: [0, 0, 600, 800], widthPt: 600, heightPt: 800, deleted: false, userUnit: 1, baseRotation: 0, rotation: 0, ...patch };
 }
 
 /** One page per string, the text at (50, 700). */
@@ -34,11 +35,11 @@ export async function textPdf(pages: string[]): Promise<PDFDocument> {
   return doc;
 }
 
-export function contentFor(sources: Record<string, number>, pages: PageRef[]): DocContent {
-  return {
-    sources: Object.fromEntries(Object.entries(sources).map(([id, pageCount]) => [id, { id, name: id, size: 0, pageCount, blobKey: id }])),
-    primaryId: Object.keys(sources)[0], pages, objects: [], formValues: {}, stamps: { watermark: null, numbering: null },
-  };
+export const sourceFor = (id: string, pageCount: number): SourceMeta => ({ id, name: id, size: 0, pages: refs(id, pageCount), blobKey: id });
+
+export function contentFor(sources: Record<string, number>, pages: PageDescriptor[]): DocContent {
+  const known = Object.fromEntries(Object.entries(sources).map(([id, n]) => [id, sourceFor(id, n)]));
+  return { ...untouched(known, Object.keys(sources)[0]), pages };
 }
 
 export async function textOf(bytes: Uint8Array): Promise<string[]> {
@@ -53,4 +54,4 @@ export async function textOf(bytes: Uint8Array): Promise<string[]> {
   return out;
 }
 
-export const refs = (source: string, n: number) => Array.from({ length: n }, (_, i) => pageRef({ id: `${source}${i}`, sourceId: source, sourceIndex: i }));
+export const refs = (source: string, n: number) => Array.from({ length: n }, (_, i) => pageRef({ id: `${source}${i}`, sourceDocId: source, sourcePageIndex: i }));

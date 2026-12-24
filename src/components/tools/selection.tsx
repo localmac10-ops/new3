@@ -1,18 +1,18 @@
 import { Trash2 } from 'lucide-react';
-import { removeObjects, useDoc } from '../../store/documentStore';
+import type { DocContent, Layer } from '../../types/pdf';
+import { removeItems, useDoc } from '../../store/documentStore';
 import { uiStore, useUi } from '../../store/uiStore';
 import { Button } from '../ui';
 
-/** The object being edited on the page, if it is of this kind. */
-export function useSelected<K extends string>(kind: K) {
+/** The item being edited on the page, if it lives in this list. */
+export function useSelected<L extends Layer>(layer: L): DocContent[L][number] | null {
   const id = useUi((s) => s.selectedId);
-  const o = useDoc((s) => s.content?.objects.find((x) => x.id === id));
-  return o && o.kind === kind ? o : null;
+  return useDoc((s) => s.content?.[layer].find((x) => x.id === id) ?? null);
 }
 
 export const DeleteSelected = ({ id }: { id: string }) => (
   <Button icon={Trash2} wide onClick={() => {
     uiStore.set({ selectedId: null });
-    removeObjects('Delete', [id]);
+    removeItems('Delete', [id]);
   }}>Delete</Button>
 );

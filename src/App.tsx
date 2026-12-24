@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { docStore, redo, removeObjects, undo, useDoc } from './store/documentStore';
+import { docStore, redo, removeItems, undo, useDoc } from './store/documentStore';
 import { toast, uiStore, useUi } from './store/uiStore';
 import { listDrafts, takeSharedFiles, type SavedSession } from './core/storage';
 import { usePrefs } from './store/prefsStore';
@@ -118,7 +118,7 @@ export function App() {
       if (key === 'escape') uiStore.set({ selectedId: null, pendingSignature: null });
       if ((key === 'delete' || key === 'backspace') && selectedId) {
         uiStore.set({ selectedId: null });
-        removeObjects('Delete', [selectedId]);
+        removeItems('Delete', [selectedId]);
       }
     };
     window.addEventListener('keydown', onKey);

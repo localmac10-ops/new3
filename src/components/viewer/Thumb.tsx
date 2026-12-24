@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { PageRef } from '../../types/pdf';
+import type { PageDescriptor } from '../../types/pdf';
 import { displaySize, pageRotation } from '../../core/coordinates';
 import { renderPageBlob } from '../../core/pdfLoader';
 import { useProfile } from '../hooks';
@@ -9,8 +9,8 @@ const CACHE_LIMIT = 240;
 let lane: Promise<unknown> = Promise.resolve();
 
 /** Thumbnails are small JPEGs, drawn strictly one after another. */
-function thumbnail(page: PageRef, width: number, wanted: () => boolean): Promise<string | null> {
-  const key = `${page.sourceId}:${page.sourceIndex}:${pageRotation(page)}:${width}`;
+function thumbnail(page: PageDescriptor, width: number, wanted: () => boolean): Promise<string | null> {
+  const key = `${page.sourceDocId}:${page.sourcePageIndex}:${pageRotation(page)}:${width}`;
   const hit = cache.get(key);
   if (hit) {
     // Used again: last in line to be dropped.
@@ -20,7 +20,7 @@ function thumbnail(page: PageRef, width: number, wanted: () => boolean): Promise
   }
   const job = lane.then(async () => {
     if (!wanted()) return null;
-    const { w } = displaySize(page.view, pageRotation(page));
+    const { w } = displaySize(page, pageRotation(page));
     const url = URL.createObjectURL(await renderPageBlob(page, width / w, 'image/jpeg', 0.75));
     cache.set(key, url);
     if (cache.size > CACHE_LIMIT) {
@@ -35,11 +35,11 @@ function thumbnail(page: PageRef, width: number, wanted: () => boolean): Promise
 }
 
 /** Page picture that exists only while it is near the screen. */
-export function Thumb({ page }: { page: PageRef }) {
+export function Thumb({ page }: { page: PageDescriptor }) {
   const { thumbnailWidthPx } = useProfile();
   const box = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
-  const { w, h } = displaySize(page.view, pageRotation(page));
+  const { w, h } = displaySize(page, pageRotation(page));
   useEffect(() => {
     const el = box.current;
     if (!el) return;

@@ -27,7 +27,7 @@ export function ToolRail({ onOpen }: { onOpen(): void }) {
         </header>
         <div key={tool} className="thin-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-8">
           <ToolPanel tool={tool} />
-          {tool === 'view' && <div className="mt-5"><DocumentActions onOpen={onOpen} /></div>}
+          {tool === 'select' && <div className="mt-5"><DocumentActions onOpen={onOpen} /></div>}
         </div>
       </section>
     </aside>

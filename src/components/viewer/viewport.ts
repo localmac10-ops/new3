@@ -1,3 +1,4 @@
+import type { PdfRect } from '../../types/pdf';
 import { CanvasPool } from '../../core/canvasPool';
 import { getProfile, subscribeProfile } from '../../core/deviceTier';
 
@@ -14,7 +15,7 @@ export function isOnScreen(el: HTMLElement): boolean {
 }
 
 /** Colours under a box of a drawn page. `box` is in display points. */
-export function samplePage(pageId: string, box: { x: number; y: number; w: number; h: number }, pageWidth: number): { img: ImageData; box: typeof box } | null {
+export function samplePage(pageId: string, box: PdfRect, pageWidth: number): { img: ImageData; box: PdfRect } | null {
   const canvas = pagePool.get(pageId)?.canvas;
   const ctx = canvas?.getContext('2d');
   if (!canvas || !ctx) return null;
@@ -22,8 +23,8 @@ export function samplePage(pageId: string, box: { x: number; y: number; w: numbe
   const pad = 4;
   const x = Math.max(0, Math.floor(box.x * k) - pad);
   const y = Math.max(0, Math.floor(box.y * k) - pad);
-  const w = Math.min(canvas.width - x, Math.ceil(box.w * k) + pad * 2);
-  const h = Math.min(canvas.height - y, Math.ceil(box.h * k) + pad * 2);
+  const w = Math.min(canvas.width - x, Math.ceil(box.width * k) + pad * 2);
+  const h = Math.min(canvas.height - y, Math.ceil(box.height * k) + pad * 2);
   if (w <= 0 || h <= 0) return null;
-  return { img: ctx.getImageData(x, y, w, h), box: { x: box.x * k - x, y: box.y * k - y, w: box.w * k, h: box.h * k } };
+  return { img: ctx.getImageData(x, y, w, h), box: { x: box.x * k - x, y: box.y * k - y, width: box.width * k, height: box.height * k } };
 }

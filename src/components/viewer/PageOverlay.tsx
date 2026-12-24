@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { FontFamily, InlineTextEdit, PageDescriptor, PdfRect, Placed, Rotation, TextLine } from '../../types/pdf';
 import {
   apply, contains, displayToPdf, localToDisplay, mapRect, pageRotation, pdfToDisplay, rectFromPoints, visualSize, type Point,
@@ -14,7 +14,7 @@ import { BLEED_PT, makeMark, textUnder } from '../../core/redactionMarks';
 import { placeSignature } from '../../core/signatureEngine';
 import { numberAnchor, numberLabel, watermarkCentres } from '../../core/stampLayout';
 import { BASELINE } from '../../core/textLayout';
-import { samplePage } from './viewport';
+import { onStrokeCancel, samplePage } from './viewport';
 import { useAsync } from '../hooks';
 import { cx } from '../ui';
 
@@ -67,6 +67,7 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
   const selectedId = useUi((s) => s.selectedId);
   const svg = useRef<SVGSVGElement>(null);
   const [draft, setDraft] = useState<{ from: Point; points: Point[] } | null>(null);
+  useEffect(() => onStrokeCancel(() => setDraft(null)), []);
   const rotation = pageRotation(page);
   const toPdf = useMemo(() => displayToPdf(page.view, rotation), [page.view, rotation]);
   const lines = useAsync<TextLine[]>(() => (editing ? getTextLines(page) : Promise.resolve([])), [editing, page.sourceDocId, page.sourcePageIndex]);
@@ -79,7 +80,7 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
   const pdfPoint = (p: Point) => apply(toPdf, p.x, p.y);
 
   const down = (e: React.PointerEvent) => {
-    if (e.button !== 0 || !e.isPrimary) return setDraft(null); // a second finger means pinch, not ink
+    if (e.button !== 0 || !e.isPrimary) return; // a second finger means pinch, which cancels the draft
     if (mode === 'none' || mode === 'pan') return uiStore.set({ selectedId: null });
     if (mode === 'pen' || mode === 'area') e.currentTarget.setPointerCapture(e.pointerId);
     const p = local(e);
@@ -92,7 +93,7 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
     setDraft({ ...draft, points: mode === 'pen' ? [...draft.points, ...pts] : [pts[pts.length - 1]] });
   };
   const up = (e: React.PointerEvent) => {
-    if (!draft) return;
+    if (!draft || !e.isPrimary) return;
     setDraft(null);
     const end = local(e);
     if (mode === 'tap' && Math.hypot(end.x - draft.from.x, end.y - draft.from.y) * scale > 10) return; // that was a scroll
@@ -255,6 +256,7 @@ interface Drag {
 
 function ItemView({ placed, page, scale, selected, pickable, toPoint }: ItemProps) {
   const [drag, setDrag] = useState<Drag | null>(null);
+  useEffect(() => onStrokeCancel(() => setDrag(null)), []);
   const shown = drag ? withDrag(placed, drag) : placed;
   const kind = kindOf(placed);
   const resize = resizeOf(placed);
@@ -274,9 +276,9 @@ function ItemView({ placed, page, scale, selected, pickable, toPoint }: ItemProp
     const p = toPoint(e);
     setDrag({ kind: what, from: p, now: p });
   };
-  const move = (e: React.PointerEvent) => drag && setDrag({ ...drag, now: toPoint(e) });
-  const end = () => {
-    if (!drag) return;
+  const move = (e: React.PointerEvent) => drag && e.isPrimary && setDrag({ ...drag, now: toPoint(e) });
+  const end = (e: React.PointerEvent) => {
+    if (!drag || !e.isPrimary) return;
     setDrag(null);
     if (Math.hypot(drag.now.x - drag.from.x, drag.now.y - drag.from.y) * scale < 4) return;
     const next = withDrag(placed, drag);

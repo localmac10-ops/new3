@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
 import { at, drag, drawImage, expect, imagePdf, letterPdf, numbered, openApp, readPdf, savePdf, test, tool } from './fixtures';
 
 /* ---------- Shell: offline, storage, settings, navigation ---------- */
@@ -11,7 +12,7 @@ test('start screen shows what the app does and becomes offline ready', async ({ 
   // The PDF engines wait for the first document.
   const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => r.name));
   expect(loaded.some((n) => n.includes('/assets/react-'))).toBe(true);
-  expect(loaded.filter((n) => /pdfjs|pdf-lib|tesseract|jszip/.test(n))).toEqual([]);
+  expect(loaded.filter((n) => /pdf-render|pdf-edit|fontkit|ocr|tesseract|zip-chunk/.test(n))).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -29,7 +30,7 @@ test('works in airplane mode: start, open, edit, save, self-test', async ({ page
   const out = await readPdf(await savePdf(page));
   expect(out.pages[2].text).toContain('CONFIDENTIAL');
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Run self-test' }).click();
+  await page.getByRole('button', { name: 'Verify offline readiness' }).click();
   const results = page.getByTestId('self-test').locator('li');
   await expect(results).toHaveCount(4);
   await expect(results.nth(0)).toHaveAttribute('data-ok', 'true');
@@ -131,8 +132,9 @@ test('long documents never hold more live canvases than the tier allows', async 
   const { PDFDocument, StandardFonts } = await import('pdf-lib');
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (let i = 1; i <= 60; i++) doc.addPage([595, 842]).drawText(`Page number ${i}`, { x: 60, y: 700, size: 24, font });
+  for (let i = 1; i <= 61; i++) doc.addPage([595, 842]).drawText(`Page number ${i}`, { x: 60, y: 700, size: 24, font });
   await openApp(page, { name: 'long.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) });
+  await expect(page.getByText('Eco Mode saves memory: it draws 2 pages at a time and reads text in batches of 10.')).toBeVisible();
   let most = 0;
   for (let i = 0; i < 25; i++) {
     await page.getByTestId('viewport').evaluate((el) => el.scrollBy(0, 900));
@@ -246,7 +248,11 @@ test('rewrites a line in Hindi, then undo and redo', async ({ page }) => {
   await page.mouse.click(p.x, p.y);
   const box = page.getByRole('textbox', { name: 'Text' });
   await expect(box).toHaveValue(/^Between Asha Verma/);
+  // The font shaper is large, so it waits for text that needs it.
+  const shaper = () => page.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.includes('fontkit-chunk')));
+  expect(await shaper()).toBe(false);
   await box.fill('किरायेदार आशा वर्मा, पुणे');
+  await expect.poll(shaper).toBe(true);
   await expect(page.locator('[data-object="text"]')).toContainText('किरायेदार');
   await page.getByRole('button', { name: 'Undo' }).click();
   await page.getByRole('button', { name: 'Redo' }).click();
@@ -326,6 +332,28 @@ test('signs by drawing, moves the signature and keeps it for next time', async (
   await expect(page.getByRole('button', { name: 'Use Work' })).toHaveCount(1);
 });
 
+test('keeps up to five signatures and never drops a saved one', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  await tool(page, 'Sign');
+  const saved = page.getByRole('button', { name: /^Use Signature \d$/ });
+  const sign = async () => {
+    const pad = (await page.getByTestId('signature-pad').boundingBox())!;
+    await drag(page, { x: pad.x + 60, y: pad.y + 100 }, { x: pad.x + 200, y: pad.y + 40 });
+    await page.getByRole('button', { name: 'Use signature', exact: true }).click();
+  };
+  for (let n = 1; n <= 5; n++) {
+    await sign();
+    await expect(saved).toHaveCount(n);
+  }
+  await sign();
+  await expect(page.getByText('It is not kept for next time, because 5 signatures are saved already.')).toBeVisible();
+  await expect(saved).toHaveCount(5);
+  // It can still be placed once.
+  const p = await at(page, 0, 300, 180);
+  await page.mouse.click(p.x, p.y);
+  await expect(page.locator('[data-object="signature"]')).toHaveCount(1);
+});
+
 test('cuts a signature out of a photo', async ({ page }) => {
   const photo = await drawImage(page, '<body style="background:#cfcac0"><svg width="600" height="300"><path d="M80 200C140 40 180 60 190 200S260 60 300 180 420 90 520 140" fill="none" stroke="#1c2a5a" stroke-width="7"/></svg>', 600, 300);
   await openApp(page, await letterPdf());
@@ -357,7 +385,7 @@ test('fills existing fields, adds a new one and flattens', async ({ page }) => {
   const live = (await readPdf(saved)).pages[0].annotations.filter((a) => a.subtype === 'Widget');
   expect(Object.fromEntries(live.map((a) => [a.fieldName, String(a.fieldValue)]))).toEqual({ tenant: 'Asha Verma', agree: 'Yes', city: 'Mumbai', landlord: 'Rohan Mehta', start: '07/02/2026' });
   expect(live.filter((a) => a.required).map((a) => a.fieldName)).toEqual(['landlord']);
-  const flat = (await readPdf(await savePdf(page, ['Flatten form fields']))).pages[0];
+  const flat = (await readPdf(await savePdf(page, ['Flatten']))).pages[0];
   expect(flat.annotations.filter((a) => a.subtype === 'Widget')).toHaveLength(0);
   for (const t of ['Mumbai', 'Rohan Mehta', '07/02/2026']) expect(flat.text).toContain(t);
 
@@ -443,6 +471,122 @@ test('pinch zooms the page and keeps it sharp', async ({ page, isMobile }) => {
   await touch('touchEnd', 0);
   await expect.poll(async () => ((await frame.boundingBox())?.width ?? 0) / before).toBeGreaterThan(1.6);
   await expect.poll(() => frame.locator('canvas').evaluate((c: HTMLCanvasElement) => c.width / c.getBoundingClientRect().width)).toBeGreaterThan(1.2);
+});
+
+test('a second finger drops the stroke or drag and moves the page instead', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'touch only');
+  await openApp(page, await letterPdf());
+  await tool(page, 'Redact');
+  const view = page.getByTestId('viewport');
+  const top = () => view.evaluate((el) => el.scrollTop);
+  const marks = page.locator('[data-object="redact"]');
+  const draft = page.getByTestId('overlay-0').locator('rect.stroke-red-line');
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...fingers: [number, number][]) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: fingers.map(([x, y], id) => ({ x, y, id })) });
+  /** One finger draws from `from`, a second one joins, both move up by 150, then lift one after the other. */
+  const slip = async ([x, y]: [number, number]) => {
+    await touch('touchStart', [x, y]);
+    await touch('touchMove', [x + 30, y + 20]);
+    await touch('touchMove', [x + 60, y + 30]);
+    return async () => {
+      const a: [number, number] = [x + 60, y + 30];
+      await touch('touchStart', a, [x + 160, y + 30]);
+      for (let d = 30; d <= 150; d += 30) await touch('touchMove', [a[0], a[1] - d], [x + 160, y + 30 - d]);
+      await touch('touchEnd', [a[0], a[1] - 150]);
+      await touch('touchMove', [a[0] + 40, a[1] - 100]);
+      await touch('touchEnd');
+    };
+  };
+  const join = await slip([100, 250]);
+  await expect(draft).toHaveCount(1);
+  await join();
+  await expect(draft).toHaveCount(0);
+  await expect.poll(top).toBeGreaterThan(130);
+  expect(await top()).toBeLessThan(170);
+  await expect(marks).toHaveCount(0);
+  await expect(page.getByText('100%')).toBeVisible();
+
+  // The same for a mark that is being moved.
+  await view.evaluate((el) => el.scrollTo(0, 0));
+  await drag(page, await at(page, 0, 150, 260), await at(page, 0, 300, 300));
+  await expect(marks).toHaveCount(1);
+  const place = () => marks.first().getAttribute('transform');
+  const before = await place();
+  const { x, y } = await at(page, 0, 200, 280);
+  const joinDrag = await slip([x, y]);
+  await expect.poll(place).not.toBe(before);
+  await joinDrag();
+  await expect.poll(place).toBe(before);
+  await expect.poll(top).toBeGreaterThan(130);
+  // One finger draws again afterwards.
+  await view.evaluate((el) => el.scrollTo(0, 0));
+  await (async () => {
+    await touch('touchStart', [100, 150]);
+    await touch('touchMove', [160, 170]);
+    await touch('touchMove', [200, 180]);
+    await touch('touchEnd');
+  })();
+  await expect(marks).toHaveCount(2);
+});
+
+test('the field being filled stays visible above the keyboard', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'on-screen keyboards only');
+  await openApp(page, await letterPdf());
+  await tool(page, 'Forms');
+  const field = page.locator('[data-page-index="0"]').getByRole('textbox', { name: 'tenant' });
+  const sheet = page.locator('[data-snap]');
+  const gap = async () => (await sheet.boundingBox())!.y - ((await field.boundingBox())!.y + (await field.boundingBox())!.height);
+  await page.waitForTimeout(350); // the sheet slides in
+  await field.focus();
+  // What iOS does: the page keeps its size, only the visual viewport shrinks.
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport!, 'height', { value: innerHeight - 320, configurable: true });
+    visualViewport!.dispatchEvent(new Event('resize'));
+  });
+  await expect.poll(async () => Math.round((await sheet.boundingBox())!.y + (await sheet.boundingBox())!.height)).toBe(812 - 320);
+  await expect.poll(gap).toBeGreaterThanOrEqual(10);
+  expect((await field.boundingBox())!.y).toBeGreaterThan((await page.getByTestId('viewport').boundingBox())!.y);
+  await field.fill('Asha Verma');
+  await expect(field).toHaveValue('Asha Verma');
+  await page.evaluate(() => {
+    delete (visualViewport as unknown as Record<string, unknown>).height;
+    visualViewport!.dispatchEvent(new Event('resize'));
+  });
+  await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--kb'))).toBe('0px');
+});
+
+test('leads from a page without text to OCR', async ({ page }) => {
+  const scan = await drawImage(page, '<h1 style="padding:60px">Scanned letter</h1>', 500, 700);
+  await openApp(page, await letterPdf());
+  const banner = page.getByTestId('scan-banner');
+  await tool(page, 'Redact');
+  await expect(page.getByRole('button', { name: 'PAN (India)' })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  await page.getByTestId('file-input').setInputFiles(await imagePdf('scan.pdf', scan));
+  await page.getByRole('button', { name: 'Open instead' }).click();
+  await expect(banner).toContainText('no readable text');
+  await tool(page, 'Edit text');
+  await expect(banner).toBeVisible();
+  await page.getByRole('radio', { name: 'Add text' }).click();
+  await expect(banner).toHaveCount(0);
+  await page.getByRole('radio', { name: 'Edit a line' }).click();
+  await banner.getByRole('button', { name: 'Run OCR' }).click();
+  await expect(page.getByRole('button', { name: 'Recognise text' })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+});
+
+test('downloads the file when the system refuses to share it', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { value: () => true });
+    Object.defineProperty(navigator, 'share', { value: async () => { throw new DOMException('Permission denied', 'NotAllowedError'); } });
+  });
+  await openApp(page, await letterPdf());
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Share' }).click()]);
+  expect(dl.suggestedFilename()).toBe('agreement.pdf');
+  expect((await readPdf(await readFile(await dl.path()))).pages).toHaveLength(3);
+  await expect(page.getByText('Sharing did not work here, so the file was downloaded instead.')).toBeVisible();
 });
 
 /* ---------- Pages ---------- */
@@ -624,6 +768,9 @@ test('OCR makes a Hindi and English scan searchable, offline after the first use
   expect((await progress.jsonValue()).at(-1)).toBeGreaterThan(50);
   await expect(languages).toHaveText([/Hindi: stored/, /English: stored/]);
   await expect(text).toHaveValue(/भारत सरकार/);
+  await expect(page.getByRole('button', { name: 'Copy all' })).toBeVisible();
+  const [txt] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download .txt' }).click()]);
+  expect(await readFile(await txt.path(), 'utf8')).toContain('भारत सरकार');
   const out = await readPdf(await savePdf(page));
   expect(out.pages[0].text).toContain('Customer number 48213');
   expect(out.pages[0].text.replace(/ +/g, ' ')).toContain('भारत सरकार');
@@ -634,12 +781,55 @@ test('OCR makes a Hindi and English scan searchable, offline after the first use
   await expect(text).toHaveValue(/Amount due 1250/, { timeout: 60_000 });
 });
 
-test('compresses photos with real numbers, a comparison and never a bigger file', async ({ page }) => {
-  const photo = await drawImage(page, `<canvas id=c width=1600 height=2200></canvas><script>
+const noisyPhoto = (page: Page) => drawImage(page, `<canvas id=c width=1600 height=2200></canvas><script>
     const x=c.getContext('2d'),g=x.createLinearGradient(0,0,1600,2200);g.addColorStop(0,'#2b5876');g.addColorStop(1,'#e8b86d');x.fillStyle=g;x.fillRect(0,0,1600,2200);
     const d=x.getImageData(0,0,1600,2200);let s=7;for(let i=0;i<d.data.length;i++){s=(s*16807)%2147483647;if(i%4<3)d.data[i]+=(s%40)-20}x.putImageData(d,0,0);
     x.fillStyle='#fff';x.font='120px Liberation Sans';x.fillText('Quarterly report',200,400)</script>`, 1600, 2200);
-  const source = await imagePdf('photo.pdf', photo);
+
+test('the smallest preset can drop colour, and the comparison line follows the finger', async ({ page }) => {
+  await openApp(page, await imagePdf('photo.pdf', await noisyPhoto(page)));
+  /** What the page canvas shows. JPEG rounding may leave a step or two between the channels of a gray pixel. */
+  const colour = () => page.locator('[data-page-index="0"] canvas').evaluate((c: HTMLCanvasElement) => {
+    if (!c.width) return 'nothing yet';
+    const { data } = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+    let worst = 0;
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      worst = Math.max(worst, Math.abs(data[i] - data[i + 2]), Math.abs(data[i] - data[i + 1]));
+      if (data[i + 3] && data[i] < 200) dark++;
+    }
+    if (dark < 1000) return 'nothing yet';
+    return worst < 6 ? 'gray' : 'colour';
+  });
+  await expect.poll(colour).toBe('colour');
+  await tool(page, 'Compress');
+  const panel = page.getByRole('region', { name: 'Compress' });
+  await expect(panel.getByText('Grayscale images')).toHaveCount(0);
+  await page.getByRole('radio', { name: /^Screen 110 DPI/ }).click();
+  await panel.getByText('Grayscale images').click();
+  await panel.getByRole('button', { name: 'Compress', exact: true }).click();
+  const result = page.getByTestId('compress-result');
+  await expect(result).toContainText('% smaller', { timeout: 30_000 });
+  await expect(result.getByRole('listitem').filter({ hasText: '< 5 MB' })).toContainText('fits');
+  await expect(result.getByRole('listitem').filter({ hasText: '< 200 KB' })).toBeVisible();
+
+  const loupe = page.getByTestId('loupe');
+  await expect(loupe.locator('img')).toHaveCount(2);
+  await loupe.scrollIntoViewIfNeeded();
+  const box = (await loupe.boundingBox())!;
+  const line = page.getByTestId('loupe-split');
+  const middle = async () => ((await line.boundingBox())!.x + 22 - box.x) / box.width;
+  expect(await middle()).toBeCloseTo(0.5, 1);
+  await drag(page, { x: box.x + box.width / 2, y: box.y + box.height / 2 }, { x: box.x + box.width * 0.8, y: box.y + box.height / 2 });
+  await expect.poll(middle).toBeCloseTo(0.8, 1);
+  await expect(page.getByRole('slider', { name: 'Before and after split' })).toHaveValue('80');
+
+  await result.getByRole('button', { name: 'Keep editing it' }).click();
+  await expect.poll(colour).toBe('gray');
+});
+
+test('compresses photos with real numbers, a comparison and never a bigger file', async ({ page }) => {
+  const source = await imagePdf('photo.pdf', await noisyPhoto(page));
   await openApp(page, source);
   await tool(page, 'Compress');
   await page.getByRole('region', { name: 'Compress' }).getByRole('button', { name: 'Compress', exact: true }).click();
@@ -662,6 +852,19 @@ test('compresses photos with real numbers, a comparison and never a bigger file'
 
 test('scans images to an A4 PDF with a filter', async ({ page }) => {
   const photo = await drawImage(page, '<body style="background:linear-gradient(90deg,#ddd,#888)"><h1 style="padding:60px">Class notes</h1>', 700, 990);
+  // The image worker dies on its first job. The scan must survive that.
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    let crashed = false;
+    window.Worker = class extends Real {
+      postMessage(message: { op?: string }, transfer?: unknown) {
+        if (crashed || message.op !== 'SCAN_FILTER') return super.postMessage(message, transfer as Transferable[]);
+        crashed = true;
+        document.documentElement.dataset.crashed = 'yes';
+        setTimeout(() => this.dispatchEvent(new Event('error')));
+      }
+    };
+  });
   await openApp(page);
   await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
   const files = [1, 2].map((n) => ({ name: `${n}.jpg`, mimeType: 'image/jpeg', buffer: photo }));
@@ -669,6 +872,7 @@ test('scans images to an A4 PDF with a filter', async ({ page }) => {
   await expect(page.getByTestId('scan-pages').locator('li')).toHaveCount(2);
   await page.getByRole('radio', { name: 'B&W' }).click();
   await expect(page.getByTestId('job')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-crashed', 'yes');
   await page.getByRole('button', { name: 'Create PDF' }).click();
   await expect(page.locator('[data-page-index]')).toHaveCount(2);
   const [p] = (await readPdf(await savePdf(page))).pages;

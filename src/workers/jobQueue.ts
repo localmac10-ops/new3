@@ -14,6 +14,8 @@ let tail: Promise<unknown> = Promise.resolve();
 let controller: AbortController | null = null;
 
 export const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 16));
+/** A worker died, almost always for lack of memory. Doing the same step again with fewer pixels may work. */
+export class WorkerCrashed extends Error {}
 export const isAbort = (e: unknown) => (e as { name?: string } | null)?.name === 'AbortError';
 
 export function cancelJob(): void {

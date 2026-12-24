@@ -6,7 +6,7 @@ import { compressCurrent, downloadBlob, useCompressed as applyCompressed } from 
 import { toast, useUi } from '../../store/uiStore';
 import { useDoc } from '../../store/documentStore';
 import { CompareLoupe } from './CompareLoupe';
-import { Button, cx, formatBytes, Hint } from '../ui';
+import { Button, cx, formatBytes, Hint, Toggle } from '../ui';
 
 const LEVELS: CompressionPreset[] = ['lossless', 'high', 'ebook', 'screen'];
 
@@ -15,12 +15,13 @@ export default function CompressPanel() {
   const content = useDoc((s) => s.content);
   const current = useUi((s) => s.currentPage);
   const [level, setLevel] = useState<CompressionPreset>('ebook');
+  const [gray, setGray] = useState(false);
   const [out, setOut] = useState<{ result: CompressionResult; original: Uint8Array<ArrayBuffer>; for: typeof content } | null>(null);
   const shown = out && out.for === content ? out : null; // edits make an old result stale
 
   const run = async () => {
     setOut(null);
-    const r = await compressCurrent(level);
+    const r = await compressCurrent(level, level === 'screen' && gray);
     if (r) setOut({ ...r, for: content });
   };
   return (
@@ -37,6 +38,7 @@ export default function CompressPanel() {
           </button>
         ))}
       </div>
+      {level === 'screen' && <Toggle label="Grayscale images" hint="Photos and scans lose their colour. Text and drawings keep theirs." checked={gray} onChange={setGray} />}
       <Button tone="primary" icon={Minimize2} wide onClick={() => void run()}>Compress</Button>
       {shown && <Result {...shown} name={name} page={current} onApplied={() => setOut(null)} />}
     </>
@@ -62,10 +64,10 @@ function Result({ result: r, original, name, page, onApplied }: {
         <p className="mb-2 text-[13px] font-medium text-fog-200">Fits upload limits of</p>
         <ul className="flex flex-wrap gap-1.5">
           {SIZE_LIMITS.map((limit) => {
-            const ok = r.after <= limit;
+            const ok = r.after < limit;
             return (
               <li key={limit} className={cx('inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold tabular-nums', ok ? 'bg-ok/15 text-ok' : 'text-ink-500 line-through ring-1 ring-inset ring-line/6')}>
-                {ok && <Check size={12} strokeWidth={3} aria-hidden />}{limit < 1e6 ? `${limit / 1e3} KB` : `${limit / 1e6} MB`}
+                {ok && <Check size={12} strokeWidth={3} aria-hidden />}{'< '}{limit < 1e6 ? `${limit / 1e3} KB` : `${limit / 1e6} MB`}
                 <span className="sr-only">{ok ? 'fits' : 'too big'}</span>
               </li>
             );

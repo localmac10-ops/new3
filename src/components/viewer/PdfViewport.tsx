@@ -5,7 +5,8 @@ import { uiStore, useUi } from '../../store/uiStore';
 import { displaySize, pageRotation } from '../../core/coordinates';
 import { attachGestures } from '../../core/touchGestures';
 import { PdfPageCanvas } from './PdfPageCanvas';
-import { nearPages, pagePool, isOnScreen } from './viewport';
+import { ScanBanner } from './ScanBanner';
+import { cancelStrokes, nearPages, pagePool, isOnScreen } from './viewport';
 import { useIsDesktop, useProfile } from '../hooks';
 import { IconButton } from '../ui';
 
@@ -62,18 +63,19 @@ export function PdfViewport() {
   const fit = Math.min(Math.max(80, width - pad * 2) / widest, desktop ? 1.5 : 3);
   const scale = fit * zoom;
 
-  /** Zooms while keeping the point under the fingers (or the view centre) still. */
-  const zoomAt = useCallback((next: number, cx?: number, cy?: number) => {
+  /** Zooms while keeping the point under the fingers (or the view centre) still. After a pinch, that point follows from where it `began`. */
+  const zoomAt = useCallback((next: number, cx?: number, cy?: number, began?: { x: number; y: number; left: number; top: number }) => {
     const el = scroller.current;
     if (!el) return;
     const old = uiStore.get().zoom;
     const z = clampZoom(next);
-    if (z === old) return;
+    if (z === old && !began) return;
     const box = el.getBoundingClientRect();
     const x = (cx ?? box.left + box.width / 2) - box.left;
     const y = (cy ?? box.top + box.height / 2) - box.top;
     const k = z / old;
-    const target = { left: (el.scrollLeft + x) * k - x, top: (el.scrollTop + y) * k - y };
+    const from = began ? { left: began.left + began.x - box.left, top: began.top + began.y - box.top } : { left: el.scrollLeft + x, top: el.scrollTop + y };
+    const target = { left: from.left * k - x, top: from.top * k - y };
     uiStore.set({ zoom: z });
     requestAnimationFrame(() => el.scrollTo(target));
   }, []);
@@ -82,15 +84,21 @@ export function PdfViewport() {
     const el = scroller.current;
     const content = inner.current;
     if (!el || !content) return;
+    let began = { x: 0, y: 0, left: 0, top: 0 };
     return attachGestures(el, {
-      onPinch(s, cx, cy) {
+      onPinchStart(x, y) {
+        cancelStrokes();
+        began = { x, y, left: el.scrollLeft, top: el.scrollTop };
         const box = content.getBoundingClientRect();
-        if (!content.style.transform) content.style.transformOrigin = `${cx - box.left}px ${cy - box.top}px`;
+        content.style.transformOrigin = `${x - box.left}px ${y - box.top}px`;
+      },
+      onPinch(s, cx, cy) {
         content.style.transform = `scale(${s})`;
+        el.scrollTo(began.left + began.x - cx, began.top + began.y - cy);
       },
       onPinchEnd(s, cx, cy) {
         content.style.transform = '';
-        zoomAt(uiStore.get().zoom * s, cx, cy);
+        zoomAt(uiStore.get().zoom * s, cx, cy, began);
       },
       onDoubleTap(x, y, target) {
         // While a tool is active, taps belong to it. In a form field they place the cursor.
@@ -130,30 +138,33 @@ export function PdfViewport() {
   }, [scrollTo, width]);
 
   return (
-    <div className="relative min-h-0 min-w-0 flex-1">
-      <div
-        ref={scroller}
-        data-testid="viewport"
-        tabIndex={0}
-        aria-label="Document pages"
-        className="desk thin-scroll absolute inset-0 overflow-auto overscroll-contain outline-none"
-      >
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <ScanBanner />
+      <div className="relative min-h-0 flex-1">
         <div
-          ref={inner}
-          className="mx-auto flex w-max min-w-full flex-col items-center"
-          style={{ gap: GAP, padding: `${desktop ? 28 : 12}px ${pad}px calc(var(--sheet-pad, 0px) + 96px)` }}
+          ref={scroller}
+          data-testid="viewport"
+          tabIndex={0}
+          aria-label="Document pages"
+          className="desk thin-scroll absolute inset-0 overflow-auto overscroll-contain outline-none"
         >
-          {width > 0 && pages?.map((page, i) => (
-            <PdfPageCanvas key={page.id} page={page} index={i} size={sizes[i]} scale={scale} observe={observe} />
-          ))}
+          <div
+            ref={inner}
+            className="mx-auto flex w-max min-w-full flex-col items-center"
+            style={{ gap: GAP, padding: `${desktop ? 28 : 12}px ${pad}px calc(var(--sheet-pad, 0px) + var(--kb, 0px) + 96px)` }}
+          >
+            {width > 0 && pages?.map((page, i) => (
+              <PdfPageCanvas key={page.id} page={page} index={i} size={sizes[i]} scale={scale} observe={observe} />
+            ))}
+          </div>
         </div>
-      </div>
-      <div role="group" aria-label="Zoom" className="floating absolute bottom-[calc(var(--sheet-pad,0px)+14px)] right-3 z-10 flex items-center rounded-xl shadow-float ring-1 ring-line/8 md:right-4">
-        <IconButton icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
-        <button type="button" className="w-14 text-center text-[13px] font-semibold tabular-nums text-fog-200" title="Fit width" onClick={() => zoomAt(1)}>
-          {Math.round(zoom * 100)}%
-        </button>
-        <IconButton icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />
+        <div role="group" aria-label="Zoom" className="floating absolute bottom-[calc(var(--sheet-pad,0px)+14px)] right-3 z-10 flex items-center rounded-xl shadow-float ring-1 ring-line/8 md:right-4">
+          <IconButton icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
+          <button type="button" className="w-14 text-center text-[13px] font-semibold tabular-nums text-fog-200" title="Fit width" onClick={() => zoomAt(1)}>
+            {Math.round(zoom * 100)}%
+          </button>
+          <IconButton icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />
+        </div>
       </div>
     </div>
   );

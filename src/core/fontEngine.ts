@@ -1,6 +1,3 @@
-// fontkit's Devanagari shaper calls this global but the package does not ship it.
-import 'regenerator-runtime/runtime';
-import fontkit from '@pdf-lib/fontkit';
 import { StandardFontEmbedder, StandardFonts, type PDFDocument, type PDFFont } from 'pdf-lib';
 import type { FontFamily, InlineTextEdit } from '../types/pdf';
 import { getModel } from './storage';
@@ -21,6 +18,14 @@ let loadFont: FontLoader = getModel;
 /** Tests read fonts from disk. */
 export function setFontLoader(fn: FontLoader): void {
   loadFont = fn;
+}
+
+/** Loaded with the first text that needs an embedded font. */
+async function loadFontkit() {
+  // fontkit's Devanagari shaper calls this global but the package does not ship it.
+  // @ts-expect-error The package has no types, and only its side effect matters.
+  await import('regenerator-runtime/runtime');
+  return (await import('@pdf-lib/fontkit')).default;
 }
 
 const WIN_ANSI_EXTRA = new Set([...'€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ'].map((c) => c.codePointAt(0)));
@@ -127,7 +132,7 @@ export class FontBook {
   }
 
   private async embedNoto(run: 'noto' | 'deva'): Promise<PDFFont> {
-    this.doc.registerFontkit(fontkit);
+    this.doc.registerFontkit(await loadFontkit());
     return this.doc.embedFont(await loadFont(NOTO[run]), { subset: true });
   }
 }
@@ -136,6 +141,8 @@ export class FontBook {
 export async function unsupportedChars(text: string, family?: FontFamily): Promise<string[]> {
   const missing = new Set<string>();
   const runs = splitRuns(text, family).filter((r) => r.font !== 'std');
+  if (!runs.length) return [];
+  const fontkit = await loadFontkit();
   for (const kind of new Set(runs.map((r) => r.font as 'noto' | 'deva'))) {
     const font = fontkit.create(await loadFont(NOTO[kind])) as unknown as { hasGlyphForCodePoint(cp: number): boolean };
     for (const r of runs) {

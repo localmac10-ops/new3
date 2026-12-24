@@ -1,5 +1,7 @@
 export interface GestureHandlers {
-  /** Live preview while fingers move. `scale` is relative to the gesture start. */
+  /** A second finger came down. Whatever the first one was drawing or dragging was an accident. */
+  onPinchStart(centerX: number, centerY: number): void;
+  /** Live preview while fingers move. `scale` is relative to the gesture start, the centre moves with the fingers. */
   onPinch(scale: number, centerX: number, centerY: number): void;
   onPinchEnd(scale: number, centerX: number, centerY: number): void;
   /** Two quick taps in one spot. Return true when it was used, to keep the browser from acting on it. */
@@ -11,7 +13,7 @@ const TAP_SLOP = 10;
 const DOUBLE_MS = 300;
 const DOUBLE_SLOP = 30;
 
-/** Two-finger pinch, ctrl+wheel and double tap. One finger scrolls natively, or draws where a tool asks for it. */
+/** Two-finger pinch and pan, ctrl+wheel and double tap. One finger scrolls natively, or draws where a tool asks for it. */
 export function attachGestures(el: HTMLElement, h: GestureHandlers): () => void {
   let startDist = 0;
   let last = { scale: 1, x: 0, y: 0 };
@@ -27,17 +29,20 @@ export function attachGestures(el: HTMLElement, h: GestureHandlers): () => void 
       y: (t[0].clientY + t[1].clientY) / 2,
     };
   };
+  /** While the first finger is already scrolling, the browser no longer lets go of the gesture and warns about trying. */
+  const claim = (e: TouchEvent) => e.cancelable && e.preventDefault();
   const start = (e: TouchEvent) => {
     finger = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp } : null;
     if (e.touches.length !== 2) return;
-    e.preventDefault();
+    claim(e);
     const m = measure(e.touches);
     startDist = m.dist;
     last = { scale: 1, x: m.x, y: m.y };
+    h.onPinchStart(m.x, m.y);
   };
   const move = (e: TouchEvent) => {
     if (e.touches.length !== 2 || startDist === 0) return;
-    e.preventDefault();
+    claim(e);
     const m = measure(e.touches);
     last = { scale: m.dist / startDist, x: m.x, y: m.y };
     h.onPinch(last.scale, last.x, last.y);
@@ -61,6 +66,7 @@ export function attachGestures(el: HTMLElement, h: GestureHandlers): () => void 
   const wheel = (e: WheelEvent) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
+    h.onPinchStart(e.clientX, e.clientY);
     h.onPinchEnd(Math.exp(-e.deltaY * 0.0025), e.clientX, e.clientY);
   };
 

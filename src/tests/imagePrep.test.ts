@@ -25,6 +25,16 @@ describe('image preparation', () => {
     expect(new Set(stretchContrast(new Uint8Array(1000).fill(200)))).toEqual(new Set([200]));
   });
 
+  it('cuts off the darkest and brightest two percent', () => {
+    const g = new Uint8Array(1000).fill(150);
+    g.fill(90, 0, 100);
+    g.fill(0, 0, 15); // specks
+    g.fill(255, 985); // glare
+    g.fill(210, 900, 985);
+    const out = stretchContrast(g);
+    expect([out[50], out[950], out[500]]).toEqual([0, 255, 128]);
+  });
+
   it('finds the threshold between ink and paper', () => {
     const { threshold, separation } = otsu(page(60, 200));
     expect(threshold).toBeGreaterThanOrEqual(60);
@@ -36,6 +46,13 @@ describe('image preparation', () => {
   it.each([-4, -1.5, 0, 2, 5])('measures a skew of %f degrees', (deg) => {
     const tilted = rotateGray(page(), W, H, deg);
     expect(Math.abs(Math.abs(estimateSkew(tilted, W, H, 130)) - Math.abs(deg))).toBeLessThan(0.5);
+  });
+
+  it('leaves tilts under 0.7 degrees alone', () => {
+    const angle = (deg: number) => Math.abs(prepareForOcr(rgba(rotateGray(page(), W, H, deg)), W, H, { applyOtsu: true, applyDeskew: true }).skewAngleDeg);
+    expect(angle(0.5)).toBe(0);
+    expect(angle(1)).toBeGreaterThanOrEqual(0.7);
+    expect(angle(9)).toBeLessThanOrEqual(5);
   });
 
   it('straightens a tilted page and maps points back onto the original', () => {
@@ -70,6 +87,19 @@ describe('scan filters', () => {
     expect(at(340, 64)).toBe(0);
   });
 
+  it('magic levels a shadow and keeps ink dark, and a blank page stays clean', () => {
+    const g = page(60, 210);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g[y * W + x] = g[y * W + x] * (1 - (0.55 * x) / W);
+    const out = applyScanFilter(rgba(g), W, H, 'magic');
+    const at = (x: number, y: number) => out[(y * W + x) * 4];
+    for (const x of [5, 100, 200, 300, 395]) expect(at(x, 30)).toBeGreaterThan(230); // paper, bright side to dark side
+    expect(at(60, 64)).toBeLessThan(110);
+    expect(at(340, 64)).toBeLessThan(110);
+    let seed = 7;
+    const grain = Uint8Array.from({ length: W * H }, () => 190 + ((seed = (seed * 16807) % 2147483647) % 17));
+    expect(new Set(applyScanFilter(rgba(grain), W, H, 'bw'))).toEqual(new Set([255]));
+  });
+
   it('black and white removes colour, magic colour keeps it', () => {
     const px = new Uint8ClampedArray(W * H * 4).fill(255);
     for (let i = 0; i < W * 40 * 4; i += 4) px.set([200, 40, 40], i);
@@ -92,6 +122,12 @@ describe('photo signature', () => {
     const alpha = (x: number, y: number) => s.rgba[(y * s.w + x) * 4 + 3];
     expect(alpha(s.w - 1, 0)).toBe(0); // paper above the end of a stroke that runs downhill
     expect(alpha(2, 2)).toBeGreaterThan(200);
+  });
+  it('never keeps pixels brighter than paper', () => {
+    const g = new Uint8Array(W * H).fill(255);
+    for (let y = 200; y < 210; y++) g.fill(214, y * W + 100, y * W + 300); // a faint crease
+    for (let y = 240; y < 246; y++) g.fill(50, y * W + 100, y * W + 300);
+    expect(extractSignature(rgba(g), W, H)).toMatchObject({ w: 200, h: 6 });
   });
   it('says so when there is no ink', () => {
     expect(extractSignature(rgba(new Uint8Array(W * H).fill(230)), W, H)).toBeNull();

@@ -230,6 +230,7 @@ export async function listSignatures(): Promise<SavedSignature[]> {
   // Signatures saved by an early build have no date and another shape.
   return all.filter((x) => x.createdAt).sort((a, b) => b.createdAt - a.createdAt);
 }
+export const MAX_SIGNATURES = 5;
 export const saveSignature = (sig: SavedSignature) => idb('signatures', 'readwrite', (s) => s.put(sig, sig.id));
 export const deleteSignature = (id: string) => idb('signatures', 'readwrite', (s) => s.delete(id));
 

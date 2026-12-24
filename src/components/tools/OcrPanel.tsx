@@ -41,6 +41,7 @@ export default function OcrPanel() {
     setRuns((n) => n + 1);
     if (!result) return;
     setOut(result);
+    if (result.pagesFailed.length) toast(`Page ${result.pagesFailed.join(', ')} could not be read on this device. Try a lower scan sharpness for ${result.pagesFailed.length === 1 ? 'it' : 'them'}.`, 'error');
     if (result.pagesDone === 0) toast('Every page already has selectable text.');
     else toast(`Text layer added to ${result.pagesDone} page${result.pagesDone === 1 ? '' : 's'}.`, 'success');
   };
@@ -76,8 +77,8 @@ export default function OcrPanel() {
             <Button icon={Copy} className="flex-1" onClick={() => void attempt(async () => {
               await navigator.clipboard.writeText(out.text);
               toast('Text copied.', 'success');
-            })}>Copy</Button>
-            <Button icon={Download} className="flex-1" onClick={() => downloadBlob(new Blob([out.text], { type: 'text/plain;charset=utf-8' }), `${name}.txt`)}>Save .txt</Button>
+            })}>Copy all</Button>
+            <Button icon={Download} className="flex-1" onClick={() => downloadBlob(new Blob([out.text], { type: 'text/plain;charset=utf-8' }), `${name}.txt`)}>Download .txt</Button>
           </div>
         </div>
       )}

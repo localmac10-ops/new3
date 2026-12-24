@@ -23,10 +23,13 @@ export function makeMark(page: PageDescriptor, rect: PdfRect, matchedText: strin
 
 export const PATTERNS = {
   email: { label: 'Email addresses', re: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g },
-  phone: { label: 'Phone numbers', re: /(?<![\w.])(?=\+?(?:[ ()-]{0,2}\d){10})(?:\+?\d{1,3}[ -]?)?(?:\(?\d{2,5}\)?[ -]?)?\d{3,5}[ -]?\d{3,5}(?!\w)/g },
+  // Indian and most national forms, then dotted ones (415.555.2671), then any international number (+33 1 42 68 53 00).
+  phone: { label: 'Phone numbers', re: /(?<![\w.])(?:(?=\+?(?:[ ()-]{0,2}\d){10})(?:\+?\d{1,3}[ -]?)?(?:\(?\d{2,5}\)?[ -]?)?\d{3,5}[ -]?\d{3,5}(?!\w)|\d{3}\.\d{3}\.\d{4}(?![\w.])|(?=\+(?:[ .()-]{0,2}\d){8,15}(?!\d))\+\d{1,3}(?:[ .()-]{0,2}\d{1,4}){2,6}(?!\w))/g },
   card: { label: 'Card numbers', re: /(?<!\d)(?:\d{4}[ -]?){3}\d{1,7}(?!\d)/g },
-  aadhaar: { label: 'Aadhaar numbers', re: /(?<!\d)[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![ -]?\d)/g },
+  aadhaar: { label: '12-digit ID / Aadhaar', re: /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g },
   pan: { label: 'PAN (India)', re: /\b[A-Z]{5}\d{4}[A-Z]\b/g },
+  // The sign may stand before or after the amount.
+  currency: { label: 'Amounts of money', re: /(?:[₹$€£]|\b(?:Rs\.?|INR|USD|EUR|GBP))\s?\d+(?:[.,]\d+)*(?:\s?(?:lakhs?|crores?|cr|million|billion|[mb]n|k)\b)?(?:\/-)?|(?<![\d.,])\d+(?:[.,]\d+| \d{3}(?!\d))*\s?[₹€£]/gi },
 } as const;
 export type PatternKey = keyof typeof PATTERNS;
 

@@ -13,6 +13,7 @@ import type { ExportOptions } from '../core/pdfExporter';
 import type { CompressionResult } from '../core/compressionEngine';
 import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
 import type { PaperSize } from '../core/cameraScanEngine';
+import { getProfile } from '../core/deviceTier';
 
 export const readSource = (s: SourceMeta) => getBytes(s.blobKey);
 
@@ -71,6 +72,16 @@ async function loadFile(file: File, job: JobContext): Promise<LoadedSource> {
   return loaded;
 }
 
+const LARGE_BYTES = 50e6;
+const LARGE_PAGES = 60;
+
+/** Says how a weak device copes with a large document. */
+function explainEcoMode(size: number, pages: number): void {
+  const { tier, maxLiveCanvases, recommendedBatchSize } = getProfile();
+  if (tier !== 'eco' || (size <= LARGE_BYTES && pages <= LARGE_PAGES)) return;
+  toast(`Large document. Eco Mode saves memory: it draws ${maxLiveCanvases} pages at a time and reads text in batches of ${recommendedBatchSize}.`);
+}
+
 /** Opens files as a new document, or appends them to the open one. */
 export async function openFiles(files: File[], mode: 'open' | 'append'): Promise<void> {
   const usable = files.filter((f) => isPdf(f) || isImage(f));
@@ -88,6 +99,7 @@ export async function openFiles(files: File[], mode: 'open' | 'append'): Promise
         } else {
           appendSource('Add pages', loaded.source);
         }
+        explainEcoMode(file.size, loaded.source.pages.length);
       });
     }),
   );
@@ -223,14 +235,14 @@ export async function ocrCurrent(targets: number[], opts: OcrOptions): Promise<O
   );
 }
 
-export async function compressCurrent(level: CompressionPreset): Promise<{ result: CompressionResult; original: Uint8Array<ArrayBuffer> } | undefined> {
+export async function compressCurrent(level: CompressionPreset, grayscale: boolean): Promise<{ result: CompressionResult; original: Uint8Array<ArrayBuffer> } | undefined> {
   return attempt(() =>
     runJob('Compressing', async (job) => {
       const content = requireContent();
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
       const original = await currentBytes(content);
       const { compressPdf } = await import('../core/compressionEngine');
-      return { result: await compressPdf(original, level, job), original };
+      return { result: await compressPdf(original, level, job, grayscale), original };
     }),
   );
 }
@@ -279,11 +291,15 @@ export function canShare(blob: Blob, name: string): boolean {
   return Boolean(navigator.canShare?.({ files: [new File([blob], name, { type: blob.type })] }));
 }
 
+/** Opens the share sheet. Where the system refuses the file, it is downloaded instead. */
 export async function shareBlob(blob: Blob, name: string): Promise<void> {
   try {
     await navigator.share({ files: [new File([blob], name, { type: blob.type })], title: name });
   } catch (err) {
-    if (!isAbort(err)) throw err; // closing the share sheet is not an error
+    if (isAbort(err)) return; // the user closed the share sheet
+    console.warn(err);
+    downloadBlob(blob, name);
+    toast('Sharing did not work here, so the file was downloaded instead.');
   }
 }
 

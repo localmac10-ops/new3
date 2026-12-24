@@ -5,10 +5,12 @@ import { ensureScreenFonts, screenMeasure } from './fontEngine';
 import { fitText, LINE_HEIGHT, type Measure } from './textLayout';
 
 const hex = (r: number, g: number, b: number) => `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+const DARK_LUMINANCE = 40;
 const median = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1] ?? 255;
 
 /**
- * Background = median of a 2px frame just outside the text. Ink = the pixels inside that differ most from it.
+ * Background = median of a 2px frame just outside the text. Dark pixels in the frame are rules and neighbouring letters,
+ * so they only count when the whole frame is dark. Ink = the pixels inside that differ most from it.
  * `box` is in pixels of `img`.
  */
 export function sampleColors(img: ImageData, box: PdfRect): { bg: string; ink: string } {
@@ -17,16 +19,19 @@ export function sampleColors(img: ImageData, box: PdfRect): { bg: string; ink: s
   const y0 = Math.max(0, Math.floor(box.y));
   const x1 = Math.min(width, Math.ceil(box.x + box.width));
   const y1 = Math.min(height, Math.ceil(box.y + box.height));
-  const rgb: [number[], number[], number[]] = [[], [], []];
+  const light: number[] = [];
+  const dark: number[] = [];
   const at = (x: number, y: number) => (y * width + x) * 4;
   for (let y = Math.max(0, y0 - 2); y < Math.min(height, y1 + 2); y++) {
     for (let x = Math.max(0, x0 - 2); x < Math.min(width, x1 + 2); x++) {
       if (x >= x0 && x < x1 && y >= y0 && y < y1) continue;
       const i = at(x, y);
-      for (let c = 0; c < 3; c++) rgb[c].push(data[i + c]);
+      (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114 < DARK_LUMINANCE ? dark : light).push(i);
     }
   }
-  const bg = rgb.map(median);
+  // A frame that is mostly dark is a dark background, not a few stray lines.
+  const frame = light.length * 4 >= dark.length ? light : dark;
+  const bg = [0, 1, 2].map((c) => median(frame.map((i) => data[i + c])));
   let far = 0;
   const distance = (i: number) => Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]);
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) far = Math.max(far, distance(at(x, y)));

@@ -6,7 +6,7 @@ import { DATE_FORMAT, isoToPdfDate, pdfDateToIso } from '../../core/dateFormat';
 import { updateItems } from '../../store/documentStore';
 import { toast, uiStore, useUi, type FormMode } from '../../store/uiStore';
 import { attempt } from '../../store/session';
-import { deleteSignature, listSignatures, saveSignature } from '../../core/storage';
+import { deleteSignature, listSignatures, MAX_SIGNATURES, saveSignature } from '../../core/storage';
 import { photoSignature, strokeOutline, vectorSignature, type InkPoint } from '../../core/signatureEngine';
 import { Button, cx, Hint, inputClass, Labeled, Segmented, Slider, Swatches, Toggle } from '../ui';
 import { DeleteSelected, useSelected } from './selection';
@@ -24,8 +24,9 @@ export function SignPanel() {
   useEffect(() => void listSignatures().then(setSaved), []);
 
   const keep = async (sig: SavedSignature) => {
-    setSaved((s) => [sig, ...s]);
     uiStore.set({ pendingSignature: sig, selectedId: null });
+    if (saved.length >= MAX_SIGNATURES) return toast(`Tap the page to place it. It is not kept for next time, because ${MAX_SIGNATURES} signatures are saved already. Delete one to make room.`);
+    setSaved((s) => [sig, ...s]);
     toast('Tap the page to place your signature.');
     await saveSignature(sig);
   };
@@ -54,7 +55,7 @@ export function SignPanel() {
       </div>
       {saved.length > 0 && (
         <div>
-          <p className="mb-2 text-[13px] font-medium text-fog-200">Saved on this device</p>
+          <p className="mb-2 text-[13px] font-medium text-fog-200">Saved on this device, {saved.length} of {MAX_SIGNATURES}</p>
           <ul className="grid grid-cols-2 gap-2">
             {saved.map((s) => (
               <li key={s.id} className="relative">
@@ -121,12 +122,12 @@ function SignaturePad({ color, make, onDone }: { color: string; make(strokes: In
             setStrokes((s) => [...s, [p]]);
           }}
           onPointerMove={(e) => {
-            if (!drawing.current) return;
+            if (!drawing.current || !e.isPrimary) return;
             const batch = e.nativeEvent.getCoalescedEvents?.() ?? [];
             const pts = (batch.length ? batch : [e]).map(point);
             setStrokes((s) => [...s.slice(0, -1), [...s[s.length - 1], ...pts]]);
           }}
-          onPointerUp={() => (drawing.current = false)}
+          onPointerUp={(e) => e.isPrimary && (drawing.current = false)}
           onPointerCancel={() => (drawing.current = false)}>
           <line x1="6%" x2="94%" y1={122} y2={122} stroke="#d8d3c6" pointerEvents="none" />
           <path d={strokes.map((s) => strokeOutline(s)).join('')} fill={color} />

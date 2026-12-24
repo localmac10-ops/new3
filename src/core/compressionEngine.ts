@@ -1,6 +1,7 @@
 import { decodePDFRawStream, PDFArray, PDFDict, PDFName, PDFNumber, PDFPageLeaf, PDFRawStream, PDFRef, PDFStream, type PDFContext, type PDFDocument, type PDFObject } from 'pdf-lib';
 import type { CompressionPreset } from '../types/pdf';
 import { disposeCanvas } from './canvasPool';
+import { grayToRgba, toGray } from './imageOps';
 import { canvasToBlob } from './pdfLoader';
 import { loadPdf, N, savePdf } from './pdfOps';
 import { multiply, type Matrix } from './coordinates';
@@ -8,9 +9,9 @@ import type { JobContext } from '../workers/jobQueue';
 
 export const PRESETS: Record<CompressionPreset, { label: string; hint: string; dpi: number; quality: number }> = {
   lossless: { label: 'Lossless', hint: 'Cleans up structure only. Images stay identical.', dpi: 0, quality: 0 },
-  high: { label: 'High', hint: '220 DPI images. For printing.', dpi: 220, quality: 0.82 },
-  ebook: { label: 'Ebook', hint: '150 DPI images. For email and reading.', dpi: 150, quality: 0.68 },
-  screen: { label: 'Screen', hint: '96 DPI images. Smallest file.', dpi: 96, quality: 0.5 },
+  high: { label: 'High', hint: '220 DPI images. For printing.', dpi: 220, quality: 0.86 },
+  ebook: { label: 'Ebook', hint: '150 DPI images. For email and reading.', dpi: 150, quality: 0.72 },
+  screen: { label: 'Screen', hint: '110 DPI images. Smallest file.', dpi: 110, quality: 0.55 },
 };
 /** Common upload limits. */
 export const SIZE_LIMITS = [100e3, 200e3, 500e3, 1e6, 2e6, 5e6, 10e6, 25e6];
@@ -32,7 +33,8 @@ export function neverBloat(original: Uint8Array<ArrayBuffer>, candidate: Uint8Ar
     : { bytes: original, improved: false };
 }
 
-export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: CompressionPreset, job: JobContext): Promise<CompressionResult> {
+/** `grayscale` drops the colour of images. Text and drawings keep theirs. */
+export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: CompressionPreset, job: JobContext, grayscale = false): Promise<CompressionResult> {
   const doc = await loadPdf(original);
   let imagesTotal = 0;
   let imagesChanged = 0;
@@ -43,7 +45,7 @@ export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: Comp
     imagesTotal = images.length;
     await job.each(images, async ([ref, size]) => {
       job.detail('Shrinking images');
-      if (await shrinkImage(doc.context, ref, size, dpi, quality)) imagesChanged++;
+      if (await shrinkImage(doc.context, ref, size, dpi, quality, grayscale)) imagesChanged++;
     });
   }
   job.detail('Packing');
@@ -308,8 +310,8 @@ function decodeFlate(context: PDFContext, stream: PDFRawStream, w: number, h: nu
   return img;
 }
 
-/** Re-encodes one image if that makes it smaller. */
-async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number; h: number }, dpi: number, quality: number): Promise<boolean> {
+/** Re-encodes one image if that makes it smaller, or if its colour has to go. */
+async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number; h: number }, dpi: number, quality: number, grayscale: boolean): Promise<boolean> {
   const stream = context.lookup(ref);
   if (!(stream instanceof PDFRawStream)) return false;
   const { dict } = stream;
@@ -349,8 +351,14 @@ async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number;
       ctx.drawImage(source, 0, 0, nw, nh);
       source.close();
     }
+    const decolour = grayscale && comps === 3;
+    if (decolour) {
+      const px = ctx.getImageData(0, 0, nw, nh);
+      grayToRgba(toGray(px.data), px.data);
+      ctx.putImageData(px, 0, 0);
+    }
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality)).arrayBuffer());
-    if (jpeg.length >= stream.contents.length) return false;
+    if (jpeg.length >= stream.contents.length && !decolour) return false;
     dict.set(N('Width'), PDFNumber.of(nw));
     dict.set(N('Height'), PDFNumber.of(nh));
     dict.set(N('BitsPerComponent'), PDFNumber.of(8));

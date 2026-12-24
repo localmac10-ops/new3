@@ -3,7 +3,7 @@ import { Download, EyeOff, Share2 } from 'lucide-react';
 import { docStore, useDoc } from '../../store/documentStore';
 import { attempt, canShare, countMarks, downloadBlob, exportDocument, shareBlob } from '../../store/session';
 import { setTool, toast, uiStore } from '../../store/uiStore';
-import { Button, formatBytes, inputClass, Labeled, Modal, Toggle } from '../ui';
+import { Button, formatBytes, Hint, inputClass, Labeled, Modal, Segmented, Toggle } from '../ui';
 
 export default function ExportModal() {
   const content = useDoc((s) => s.content);
@@ -62,7 +62,9 @@ export default function ExportModal() {
     }>
       <Labeled label="File name"><input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} /></Labeled>
       <div className="space-y-2">
-        <Toggle label="Flatten form fields" hint="Turns answers into plain page content nobody can edit" checked={flatten} onChange={setFlatten} />
+        <p className="text-[13px] font-medium text-fog-200">Form fields</p>
+        <Segmented label="Form fields" value={flatten ? 'flat' : 'live'} onChange={(v) => setFlatten(v === 'flat')} options={[{ value: 'live', label: 'Keep fillable' }, { value: 'flat', label: 'Flatten' }]} />
+        {flatten && <Hint>Answers become plain page content that nobody can edit.</Hint>}
         <Toggle label="Remove metadata" hint="Author, title, dates, software and XMP data" checked={strip} onChange={setStrip} />
       </div>
     </Modal>

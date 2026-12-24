@@ -6,11 +6,12 @@ import type { CropBox } from './imageOps';
 import { canvasToBlob } from './pdfLoader';
 import { savePdf } from './pdfOps';
 import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
-import type { JobContext } from '../workers/jobQueue';
+import { WorkerCrashed, type JobContext } from '../workers/jobQueue';
 
 export type PaperSize = 'a4' | 'letter' | 'fit';
 export const PAPER: Record<'a4' | 'letter', [number, number]> = { a4: [595.28, 841.89], letter: [612, 792] };
 const MARGIN = 18;
+const MAX_SCAN_PIXELS = 6_000_000;
 
 export interface ScanEdit {
   filter: ScanFilter;
@@ -48,7 +49,7 @@ export function closeCamera(stream: MediaStream | null): void {
 
 /** Draws a video frame or photo to a canvas inside the device's pixel budget. */
 function drawBounded(source: CanvasImageSource, w: number, h: number): HTMLCanvasElement {
-  const size = clampCanvasSize(w, h, Math.min(getProfile().maxCanvasPixels, 6_000_000));
+  const size = clampCanvasSize(w, h, Math.min(getProfile().maxCanvasPixels, MAX_SCAN_PIXELS));
   const canvas = document.createElement('canvas');
   canvas.width = size.w;
   canvas.height = size.h;
@@ -78,13 +79,23 @@ export async function normalizePhoto(file: Blob): Promise<Blob> {
   return encodeAndFree(canvas, 0.92);
 }
 
-/** Turns, crops and filters a capture, always starting from the untouched original. */
-export async function renderScan(original: Blob, { filter, turn, crop }: ScanEdit): Promise<Blob> {
+/** Turns, crops and filters a capture, always starting from the untouched original. If the filter crashes, it runs once more at half the pixels. */
+export async function renderScan(original: Blob, edit: ScanEdit): Promise<Blob> {
+  const maxPixels = Math.min(getProfile().maxCanvasPixels, MAX_SCAN_PIXELS);
+  try {
+    return await drawScan(original, edit, maxPixels);
+  } catch (err) {
+    if (!(err instanceof WorkerCrashed)) throw err;
+    return drawScan(original, edit, maxPixels / 2);
+  }
+}
+
+async function drawScan(original: Blob, { filter, turn, crop }: ScanEdit, maxPixels: number): Promise<Blob> {
   const uncut = turn === 0 && crop.w === 1 && crop.h === 1;
   if (filter === 'original' && uncut) return original;
   const bmp = await createImageBitmap(original);
   const [fullW, fullH] = turn % 180 === 0 ? [bmp.width, bmp.height] : [bmp.height, bmp.width];
-  const size = clampCanvasSize(fullW * crop.w, fullH * crop.h, Math.min(getProfile().maxCanvasPixels, 6_000_000));
+  const size = clampCanvasSize(fullW * crop.w, fullH * crop.h, maxPixels);
   const canvas = document.createElement('canvas');
   canvas.width = size.w;
   canvas.height = size.h;

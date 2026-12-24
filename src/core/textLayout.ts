@@ -47,6 +47,9 @@ export interface FitResult {
   overflow: boolean;
 }
 
+/** Text is never shrunk below this. Text that was smaller to begin with keeps its size. */
+export const MIN_FONT_PT = 7;
+
 /** Wraps, then shrinks the font until the lines fit the box height. */
 export function fitText(
   text: string,
@@ -54,7 +57,7 @@ export function fitText(
   wantedSize: number,
   measure: Measure,
   lineHeight = LINE_HEIGHT,
-  minSize = 4,
+  minSize = MIN_FONT_PT,
 ): FitResult {
   let size = wantedSize;
   for (;;) {

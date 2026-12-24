@@ -42,7 +42,10 @@ function offlineShell(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), offlineShell()],
-  worker: { format: 'es' },
+  worker: {
+    format: 'es',
+    rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'ocr-engine', test: /node_modules[\\/]tesseract\.js/ }] } } },
+  },
   build: {
     target: ['es2020', 'chrome87', 'safari15'],
     chunkSizeWarningLimit: 1400,
@@ -50,9 +53,11 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'pdfjs', test: /node_modules[\\/]pdfjs-dist/ },
-            { name: 'pdf-lib', test: /node_modules[\\/](pdf-lib|@pdf-lib|pako|tslib)/ },
-            { name: 'jszip', test: /node_modules[\\/]jszip/ },
+            { name: 'pdf-render', test: /node_modules[\\/]pdfjs-dist/ },
+            // Before fontkit, so that pako, which both use, does not drag fontkit in with every edit.
+            { name: 'pdf-edit', test: /node_modules[\\/](pdf-lib|@pdf-lib[\\/](standard-fonts|upng)|pako|tslib)/ },
+            { name: 'fontkit-chunk', test: /node_modules[\\/](@pdf-lib[\\/]fontkit|regenerator-runtime)/ },
+            { name: 'zip-chunk', test: /node_modules[\\/]jszip/ },
             { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
           ],
         },

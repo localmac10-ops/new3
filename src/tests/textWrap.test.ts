@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitText, overflows, wrapText } from '../core/textLayout';
+import { fitText, MIN_FONT_PT, overflows, wrapText } from '../core/textLayout';
 import { needsUnicodeFont, splitRuns, standardFontName, unsupportedChars } from '../core/fontEngine';
 import { inkPath, thinPoints } from '../core/annotationEngine';
 import { strokeOutline, vectorSignature } from '../core/signatureEngine';
@@ -25,11 +25,14 @@ describe('text layout', () => {
   });
 
   it('shrinks to fit the box and reports when it cannot', () => {
-    const fit = fitText('a longer replacement text', { w: 60, h: 14 }, 12, mono);
+    const fit = fitText('a longer replacement text', { w: 60, h: 18 }, 12, mono);
     expect(fit.overflow).toBe(false);
     expect(fit.size).toBeLessThan(12);
-    expect(fit.height).toBeLessThanOrEqual(14.5);
-    expect(fitText('x '.repeat(500), { w: 20, h: 10 }, 12, mono)).toMatchObject({ overflow: true, size: 4 });
+    expect(fit.height).toBeLessThanOrEqual(18.5);
+    expect(fitText('x '.repeat(500), { w: 20, h: 10 }, 12, mono)).toMatchObject({ overflow: true, size: 7 });
+    expect(MIN_FONT_PT).toBe(7);
+    // Text that was tiny to begin with is not blown up to the floor.
+    expect(fitText('x '.repeat(500), { w: 20, h: 10 }, 5, mono)).toMatchObject({ overflow: true, size: 5 });
   });
 });
 
@@ -109,7 +112,7 @@ describe('text blocks', () => {
     expect(airy.rect.height).toBeCloseTo(airy.lines.length * 28, 1);
     // Top edge stays: the box grows downward.
     expect(airy.rect.y + airy.rect.height).toBeCloseTo(block.rect.y + block.rect.height, 1);
-    const fixed = await relayout({ ...long, autoExpandHeight: false }, page);
+    const fixed = await relayout({ ...long, newText: 'several words that need more than one line '.repeat(2).trim(), autoExpandHeight: false }, page);
     expect(fixed.rect).toEqual(block.rect);
     expect(fixed.fittedSizePt).toBeLessThan(14);
     expect(overflows(fixed)).toBe(false);
@@ -126,5 +129,20 @@ describe('replacing a line', () => {
     expect(c.bg.toLowerCase()).toBe('#f0f0dc');
     expect(parseInt(c.ink.slice(1, 3), 16)).toBeGreaterThan(150);
     expect(parseInt(c.ink.slice(3, 5), 16)).toBeLessThan(90);
+  });
+
+  it('ignores rules and letters that touch the frame, unless the background itself is dark', () => {
+    const [w, h] = [60, 20];
+    const image = (at: (x: number, y: number) => number[]) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i++) data.set([...at(i % w, Math.floor(i / w)), 255], i * 4);
+      return { data, width: w, height: h } as ImageData;
+    };
+    const box = { x: 4, y: 4, width: 52, height: 12 };
+    // Black table rules above and below cover most of the frame.
+    const ruled = image((_, y) => (y < 4 || y === 16 ? [10, 10, 10] : [250, 240, 230]));
+    expect(sampleColors(ruled, box).bg).toBe('#faf0e6');
+    const night = image((x, y) => (x === 20 && y > 5 && y < 14 ? [255, 255, 255] : [12, 16, 24]));
+    expect(sampleColors(night, box)).toEqual({ bg: '#0c1018', ink: '#ffffff' });
   });
 });

@@ -1,6 +1,7 @@
 import type { OcrLanguage } from '../types/pdf';
 import type { OcrPageResult, OcrWorkerRequest, OcrWorkerResponse } from '../types/workers';
 import { getModel } from '../core/storage';
+import { WorkerCrashed } from './jobQueue';
 
 type Reply = Exclude<OcrWorkerResponse, { op: 'PAGE_RESULT' }> | OcrPageResult;
 
@@ -31,7 +32,7 @@ function spawn(): Worker {
     else p?.resolve(data);
   };
   w.onerror = () => {
-    if (w === worker) stopOcr(new Error('Text recognition crashed. The page may be too large for this device.'));
+    if (w === worker) stopOcr(new WorkerCrashed('Text recognition crashed. The page may be too large for this device.'));
   };
   return w;
 }

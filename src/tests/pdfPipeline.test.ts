@@ -5,7 +5,7 @@ import { existingFieldId, NO_STAMPS } from '../core/docContent';
 import { isoToPdfDate, isPlainDateFormat, pdfDateToIso } from '../core/dateFormat';
 import { buildPdf } from '../core/pdfExporter';
 import { loadPdf, savePdf } from '../core/pdfOps';
-import { compressPdf, contentTokens, imagePlacements, neverBloat, undoPredictor } from '../core/compressionEngine';
+import { compressPdf, contentTokens, imagePlacements, neverBloat, PRESETS, undoPredictor } from '../core/compressionEngine';
 import { addInvisibleFont, addTextLayer } from '../core/ocrEngine';
 import { findMatches } from '../core/redactionMarks';
 import { BLACK_JPEG, contentFor, job, pageRef, refs, textOf, textPdf } from './helpers';
@@ -104,6 +104,9 @@ describe('export', () => {
 });
 
 describe('compression', () => {
+  it('uses the agreed resolution and quality per level', () => {
+    expect(PRESETS).toMatchObject({ screen: { dpi: 110, quality: 0.55 }, ebook: { dpi: 150, quality: 0.72 }, high: { dpi: 220, quality: 0.86 } });
+  });
   it('never hands back a bigger file', async () => {
     const small = new Uint8Array([1, 2]);
     const big = new Uint8Array([1, 2, 3]);

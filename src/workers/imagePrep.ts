@@ -1,6 +1,7 @@
 import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
 import { disposeCanvas } from '../core/canvasPool';
 import { canvasToBlob } from '../core/pdfLoader';
+import { WorkerCrashed } from './jobQueue';
 
 export type ImagePrepResult = Extract<ImagePrepResponse, { ok: true }>;
 type Request = ImagePrepRequest | SignatureCutoutRequest;
@@ -27,7 +28,7 @@ function getWorker(): Worker {
       if (e.data.ok) p?.resolve(e.data);
       else p?.reject(new Error(e.data.error));
     };
-    worker.onerror = () => failAll(new Error('Image processing crashed. The page may be too large for this device.'));
+    worker.onerror = () => failAll(new WorkerCrashed('Image processing crashed. The page may be too large for this device.'));
   }
   return worker;
 }

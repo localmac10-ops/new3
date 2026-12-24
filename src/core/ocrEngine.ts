@@ -7,8 +7,8 @@ import { undoDeskew } from './imageOps';
 import { getPdfPage, getTextLines, renderPage } from './pdfLoader';
 import { loadPdf, savePdf } from './pdfOps';
 import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
-import { recognizePage, startOcr } from '../workers/ocr';
-import type { JobContext } from '../workers/jobQueue';
+import { recognizePage, startOcr, stopOcr } from '../workers/ocr';
+import { isAbort, type JobContext } from '../workers/jobQueue';
 
 /** Tesseract's 572-byte "glyphless" font (Apache-2.0): every character maps to one empty glyph. */
 const GLYPHLESS =
@@ -125,15 +125,36 @@ export interface OcrOutcome {
   text: string;
   pagesDone: number;
   pagesSkipped: number;
+  /** Page numbers, from 1, that could not be read even at the lower resolution. */
+  pagesFailed: number[];
   /** Mean confidence over recognised pages, 0..100. */
   confidence: number;
 }
 
-/** `pages` and `bytes` must describe the same, already materialised document. */
+/**
+ * `pages` and `bytes` must describe the same, already materialised document.
+ * The engine restarts after every batch of pages, which gives its memory back. When it crashes, the page is read once
+ * more with half the pixels and later batches are half as long.
+ */
 export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], targets: number[], opts: OcrOptions, job: JobContext): Promise<OcrOutcome> {
-  await startOcr(opts.language, job.detail, job.signal);
   const results = new Map<number, { result: OcrPageResult; lines: PlacedWord[][]; scale: number }>();
+  const { maxCanvasPixels, recommendedBatchSize } = getProfile();
+  let batch = recommendedBatchSize;
+  let inBatch = 0;
   let skipped = 0;
+  const pagesFailed: number[] = [];
+  let lastError: unknown;
+
+  const readPage = async (index: number, maxPixels: number) => {
+    const page = pages[index];
+    const { canvas, scale } = await renderPage(await getPdfPage(page), { scale: opts.dpi / 72, rotation: pageRotation(page), maxPixels });
+    const prep = await runImagePrep(takePixels(canvas), { op: 'OCR_PREPROCESS', applyOtsu: true, applyDeskew: true }, job.signal);
+    const png = await (await encodeResult(prep, 'image/png')).arrayBuffer();
+    const result = await recognizePage(index + 1, png, job.signal, (percent) => job.detail(`Page ${index + 1}, ${percent}% read`));
+    results.set(index, { result, lines: placeWords(result.words, prep.width, prep.height, prep.skewAngleDeg ?? 0), scale });
+  };
+
+  await startOcr(opts.language, job.detail, job.signal);
   await job.each(targets, async (index) => {
     const page = pages[index];
     job.detail(`Page ${index + 1}`);
@@ -144,14 +165,29 @@ export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], ta
         return;
       }
     }
-    const { canvas, scale } = await renderPage(await getPdfPage(page), {
-      scale: opts.dpi / 72, rotation: pageRotation(page), maxPixels: getProfile().maxCanvasPixels,
-    });
-    const prep = await runImagePrep(takePixels(canvas), { op: 'OCR_PREPROCESS', applyOtsu: true, applyDeskew: true }, job.signal);
-    const png = await (await encodeResult(prep, 'image/png')).arrayBuffer();
-    const result = await recognizePage(index + 1, png, job.signal, (percent) => job.detail(`Page ${index + 1}, ${percent}% read`));
-    results.set(index, { result, lines: placeWords(result.words, prep.width, prep.height, prep.skewAngleDeg ?? 0), scale });
+    if (inBatch >= batch) {
+      stopOcr();
+      inBatch = 0;
+    }
+    for (const maxPixels of [maxCanvasPixels, maxCanvasPixels / 2]) {
+      await startOcr(opts.language, job.detail, job.signal); // does nothing while the engine is running
+      try {
+        await readPage(index, maxPixels);
+        inBatch++;
+        return;
+      } catch (err) {
+        if (isAbort(err)) throw err;
+        console.warn(err);
+        lastError = err;
+        stopOcr();
+        inBatch = 0;
+        batch = Math.max(1, batch >> 1);
+        job.detail(`Page ${index + 1} failed, trying again with less memory`);
+      }
+    }
+    pagesFailed.push(index + 1);
   });
+  if (pagesFailed.length && !results.size) throw lastError;
   job.detail('Saving');
   const doc = await loadPdf(bytes);
   if (results.size) {
@@ -164,6 +200,7 @@ export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], ta
     text: all.map((r) => r.fullText.trim()).join('\n\n'),
     pagesDone: results.size,
     pagesSkipped: skipped,
+    pagesFailed,
     confidence: all.length ? all.reduce((s, r) => s + r.confidence, 0) / all.length : 0,
   };
 }

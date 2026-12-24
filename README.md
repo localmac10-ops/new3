@@ -9,11 +9,11 @@ A private PDF studio that runs entirely in the browser. Files, scans, signatures
 | Pages | Merge, reorder, rotate, copy, delete, split to ZIP, export as JPEG or PNG |
 | Edit text | Rewrite a line in place or add new text, including Devanagari |
 | Mark up | Highlight and pen with adjustable opacity, sticky notes |
-| Sign | Draw a signature or lift one from a photo |
-| Forms | Fill fields, add text, check, date and list fields, mark them required, flatten on save |
-| Redact | By area, search or pattern, covered in black or white. Marked pages are rebuilt as images, then audited |
+| Sign | Draw a signature or lift one from a photo. Up to five stay saved on the device |
+| Forms | Fill fields, add text, check, date and list fields, mark them required, keep them fillable or flatten them on save |
+| Redact | By area, search or pattern (emails, phones, cards, 12-digit IDs, PAN, amounts), covered in black or white. Marked pages are rebuilt as images, then audited |
 | OCR | English and Hindi, adds a searchable text layer |
-| Compress | Presets or a target size, with a before and after view |
+| Compress | Presets or a target size, optional grayscale, with a before and after view |
 | Stamp | Watermarks and page numbers |
 | Scan | Camera or photos to PDF, with turning, cropping and clean-up filters |
 
@@ -46,6 +46,8 @@ Upload `dist/` to any static host. Serve it over HTTPS (service workers and the 
 - **Redaction cannot be undone** once applied. Redacted pages become images, so run OCR on them if you need searchable text.
 - Opening a password-protected PDF asks for its password and saves an unprotected copy.
 - **The last 10 documents are kept as drafts** in the browser's storage, so Home and a crash lose nothing. Delete them from the start screen or in Settings. Close removes the open document at once.
+- **Low-memory devices get Eco Mode**: fewer pages drawn at once and OCR in smaller batches. If a worker crashes, the page or scan is tried once more with half the pixels, and pages that still fail are named.
+- Settings has "Verify offline readiness", which checks that everything needed is stored on the device.
 - Browsers: Chrome or Edge 111+, Safari 16.4+, Firefox 128+.
 
 ## Layout

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ChevronsLeftRight } from 'lucide-react';
 import { canvasToBlob, closePdfjs, openWithPdfjs, renderPage } from '../../core/pdfLoader';
 import { disposeCanvas } from '../../core/canvasPool';
 import { Hint, Segmented, useObjectUrl } from '../ui';
@@ -19,7 +20,7 @@ async function snapshot(bytes: Uint8Array, page: number): Promise<{ blob: Blob; 
   }
 }
 
-/** Real renders of both files, split by a line that follows the finger. */
+/** Real renders of both files. Dragging the line splits them, dragging the picture moves it. */
 export function CompareLoupe({ before, after, page }: { before: Uint8Array; after: Uint8Array; page: number }) {
   const [shots, setShots] = useState<{ a: Blob; b: Blob; ratio: number } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -71,9 +72,26 @@ export function CompareLoupe({ before, after, page }: { before: Uint8Array; afte
         <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>{layer(b)}</div>
         {shots && (
           <>
-            <span className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-red-line" style={{ left: `${split}%` }} />
             <span className="absolute left-2 top-2 rounded bg-ink-950/80 px-1.5 py-0.5 text-xs font-semibold">Before</span>
             <span className="absolute right-2 top-2 rounded bg-ink-950/80 px-1.5 py-0.5 text-xs font-semibold">After</span>
+            <span
+              data-testid="loupe-split"
+              className="absolute inset-y-0 flex w-11 -translate-x-1/2 cursor-ew-resize touch-none items-center justify-center"
+              style={{ left: `${split}%` }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }}
+              onPointerMove={(e) => {
+                if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                e.stopPropagation();
+                const r = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+                setSplit(Math.round(Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100))));
+              }}
+            >
+              <span className="absolute inset-y-0 w-0.5 bg-red-line" />
+              <span className="relative flex size-8 items-center justify-center rounded-full bg-red-deep text-white shadow-float"><ChevronsLeftRight size={16} aria-hidden /></span>
+            </span>
           </>
         )}
       </div>

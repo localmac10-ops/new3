@@ -96,7 +96,7 @@ function Offline() {
         </ul>
       )}
       <div className="grid gap-2 md:grid-cols-2">
-        <Button icon={PlayCircle} disabled={busy} onClick={() => void guard(test)}>Run self-test</Button>
+        <Button icon={PlayCircle} disabled={busy} onClick={() => void guard(test)}>Verify offline readiness</Button>
         <Button icon={Download} disabled={busy} onClick={() => void guard(async () => {
           const { downloadOcrPack } = await import('../../core/selfTest');
           await runJob('Getting the OCR pack', (job) => downloadOcrPack(job.detail));

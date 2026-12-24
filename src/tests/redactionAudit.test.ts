@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFOperator, PDFString, StandardFonts, type PDFOperatorNames } from 'pdf-lib';
+import { degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFOperator, PDFRawStream, PDFString, StandardFonts, type PDFOperatorNames } from 'pdf-lib';
 import type { PdfRect, TextLine } from '../types/pdf';
 import { applyRedactions, auditRedaction, auditTerms } from '../core/redactionEngine';
 import { findMatches, literalPattern, PATTERNS, textUnder } from '../core/redactionMarks';
 import { contains } from '../core/coordinates';
 import { buildPdf } from '../core/pdfExporter';
+import { loadPdf } from '../core/pdfOps';
 import { makeMark } from '../core/redactionMarks';
 import { BLACK_JPEG, contentFor, pageRef, textOf, textPdf } from './helpers';
 
@@ -104,8 +105,13 @@ describe('finding text', () => {
     ['email', 'write to a.b+c@mail.example.in now', ['a.b+c@mail.example.in']],
     ['phone', 'call +91 98765 43210 or 022-2345-6789', ['+91 98765 43210', '022-2345-6789']],
     ['phone', 'years 2019-2024, dated 12-05-2024, total 1,234,567.00', []],
+    ['phone', 'US (415) 555-2671 or 415.555.2671, Paris +33 1 42 68 53 00, London +44 20 7946 0958', ['(415) 555-2671', '415.555.2671', '+33 1 42 68 53 00', '+44 20 7946 0958']],
+    ['phone', 'version 12.05.2024 of 100.200.3000.1', []],
     ['card', 'card 4111 1111 1111 1111 ok', ['4111 1111 1111 1111']],
-    ['aadhaar', 'uid 2345 6789 0123, year 2024', ['2345 6789 0123']],
+    ['aadhaar', 'uid 2345 6789 0123, 1234-5678-9012 or 234567890123, year 2024', ['2345 6789 0123', '1234-5678-9012', '234567890123']],
+    ['currency', 'Rs. 18,500 or ₹1,20,000/- or $1,234.56, £20 and € 7,5', ['Rs. 18,500', '₹1,20,000/-', '$1,234.56', '£20', '€ 7,5']],
+    ['currency', 'Rs 5 lakh, INR 200, 1.234,56 € and 1 500 €', ['Rs 5 lakh', 'INR 200', '1.234,56 €', '1 500 €']],
+    ['currency', 'cars 500, 18,500 rupees, section 4', []],
     ['pan', 'PAN ABCDE1234F but not ABCDE12345', ['ABCDE1234F']],
   ] as const)('recognises %s', (key, text, expected) => {
     expect([...text.matchAll(PATTERNS[key].re)].map((m) => m[0])).toEqual(expected);
@@ -135,6 +141,19 @@ describe('redaction', () => {
     expect(report).toMatchObject({ passed: true, leakedSnippets: [], metadataStripped: true, pagesAudited: 2, rasterDpiUsed: 200 });
     expect(Date.now() - report.auditedAt).toBeLessThan(60_000);
     expect(await textOf(out)).toEqual(['', 'Public page']);
+  });
+
+  it('leaves the content and resources of unmarked pages byte for byte as they were', async () => {
+    const src = await leakyPdf();
+    const page2 = async (bytes: Uint8Array) => {
+      const { node, doc } = (await loadPdf(bytes)).getPage(1);
+      const streams = node.Contents();
+      const list = (streams instanceof PDFArray ? streams.asArray().map((r) => doc.context.lookup(r)) : [streams]) as PDFRawStream[];
+      return { drawing: list.map((s) => [...s.contents]), fonts: node.Resources()?.lookup(PDFName.of('Font'), PDFDict).keys().map(String), box: node.MediaBox()?.toString() };
+    };
+    const before = await page2(src);
+    expect(before.drawing.flat().length).toBeGreaterThan(20);
+    expect(await page2(await applyRedactions(src, plan, new Map([[0, BLACK_JPEG]])))).toEqual(before);
   });
 
   it('reports the same text on pages that were not marked', async () => {

@@ -26,15 +26,15 @@ export function histogram(gray: Bytes): Uint32Array {
   return h;
 }
 
-/** Stretches the 1st..99th percentile to full range, in place. */
+/** Stretches the 2nd..98th percentile to full range, in place. */
 export function stretchContrast(gray: Uint8Array): Uint8Array {
   const h = histogram(gray);
-  const cut = gray.length * 0.01;
+  const cut = gray.length * 0.02;
   let lo = 0;
   let hi = 255;
   for (let n = 0; lo < 255 && (n += h[lo]) <= cut; ) lo++;
   for (let n = 0; hi > 0 && (n += h[hi]) <= cut; ) hi--;
-  if (hi - lo < 10) return gray; // blank page: stretching would only amplify noise
+  if (hi - lo < 30) return gray; // blank or nearly blank page: stretching would only amplify noise
   const lut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) lut[v] = Math.max(0, Math.min(255, Math.round(((v - lo) * 255) / (hi - lo))));
   for (let i = 0; i < gray.length; i++) gray[i] = lut[gray[i]];
@@ -86,7 +86,7 @@ export function binarize(gray: Uint8Array, threshold: number): Uint8Array {
  * Skew in degrees, positive when text lines run downhill (clockwise).
  * Scores each candidate angle by how sharply ink bunches into rows.
  */
-export function estimateSkew(gray: Bytes, w: number, h: number, threshold: number, maxAngle = 7): number {
+export function estimateSkew(gray: Bytes, w: number, h: number, threshold: number, maxAngle = 5): number {
   const step = Math.max(1, Math.ceil(Math.max(w, h) / 900));
   const xs: number[] = [];
   const ys: number[] = [];
@@ -122,7 +122,7 @@ export function estimateSkew(gray: Bytes, w: number, h: number, threshold: numbe
     return best;
   };
   const coarse = search(-maxAngle, maxAngle, 0.5);
-  const fine = search(coarse - 0.5, coarse + 0.5, 0.1);
+  const fine = search(Math.max(-maxAngle, coarse - 0.5), Math.min(maxAngle, coarse + 0.5), 0.1);
   // A flat page must beat zero clearly, or noise would tilt it.
   return Math.abs(fine) < 0.25 || score(fine) < score(0) * 1.05 ? 0 : Math.round(fine * 10) / 10;
 }
@@ -157,6 +157,9 @@ export function undoDeskew(x: number, y: number, w: number, h: number, deg: numb
   return { x: dx * cos - dy * sin + w / 2, y: dx * sin + dy * cos + h / 2 };
 }
 
+/** Smaller tilts do not hurt recognition, but turning the page would blur it. */
+const MIN_DESKEW_DEG = 0.7;
+
 /**
  * Grayscale, contrast stretch, then deskew and Otsu as asked. Even when asked, only clearly two-tone pages are turned
  * to pure black and white, and only then is `otsuThreshold` set.
@@ -164,7 +167,8 @@ export function undoDeskew(x: number, y: number, w: number, h: number, deg: numb
 export function prepareForOcr(rgba: Bytes, w: number, h: number, { applyOtsu, applyDeskew }: { applyOtsu: boolean; applyDeskew: boolean }): { gray: Uint8Array; skewAngleDeg: number; otsuThreshold?: number } {
   let gray = stretchContrast(toGray(rgba));
   const { threshold, separation } = otsu(gray);
-  const skewAngleDeg = applyDeskew ? estimateSkew(gray, w, h, threshold) : 0;
+  const measured = applyDeskew ? estimateSkew(gray, w, h, threshold) : 0;
+  const skewAngleDeg = Math.abs(measured) >= MIN_DESKEW_DEG ? measured : 0;
   if (skewAngleDeg !== 0) gray = rotateGray(gray, w, h, skewAngleDeg);
   // Uneven light makes one global threshold destroy text, so those pages stay gray.
   if (!applyOtsu || separation <= 0.82) return { gray, skewAngleDeg };
@@ -196,8 +200,68 @@ function adaptiveBw(gray: Uint8Array, w: number, h: number): Uint8Array {
   return out;
 }
 
+/**
+ * Divides every pixel by the brightness of the paper around it, so shadows and lamp falloff disappear, in place.
+ * The paper is measured on a coarse grid. Dark areas narrower than about a tenth of the page count as print, not shadow.
+ */
+export function levelLight(rgba: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
+  const gray = toGray(rgba);
+  const tile = Math.max(8, Math.ceil(Math.max(w, h) / 48));
+  const [cols, rows] = [Math.ceil(w / tile), Math.ceil(h / tile)];
+  let paper = new Float32Array(cols * rows);
+  const hist = new Uint32Array(256);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      hist.fill(0);
+      const [x1, y1] = [Math.min(w, (c + 1) * tile), Math.min(h, (r + 1) * tile)];
+      for (let y = r * tile; y < y1; y++) for (let x = c * tile; x < x1; x++) hist[gray[y * w + x]]++;
+      const cut = (x1 - c * tile) * (y1 - r * tile) * 0.1;
+      let v = 255;
+      for (let n = 0; v > 0 && (n += hist[v]) <= cut; ) v--;
+      paper[r * cols + c] = v;
+    }
+  }
+  /** Combines each grid cell with its neighbours. */
+  const spread = (reach: number, start: number, join: (a: number, b: number) => number, mean = false) => {
+    const out = new Float32Array(paper.length);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let [v, n] = [start, 0];
+        for (let y = Math.max(0, r - reach); y <= Math.min(rows - 1, r + reach); y++) {
+          for (let x = Math.max(0, c - reach); x <= Math.min(cols - 1, c + reach); x++, n++) v = join(v, paper[y * cols + x]);
+        }
+        out[r * cols + c] = mean ? v / n : v;
+      }
+    }
+    paper = out;
+  };
+  spread(2, 0, Math.max);
+  spread(2, 255, Math.min);
+  spread(1, 0, (a, b) => a + b, true);
+  // Anything much darker than the rest of the page is a dark picture. Lighting it up would wash it out.
+  const floor = Math.max(1, paper.reduce((a, b) => Math.max(a, b), 0) * 0.35);
+  for (let y = 0; y < h; y++) {
+    const gy = Math.min(rows - 1, Math.max(0, (y + 0.5) / tile - 0.5));
+    const r0 = Math.floor(gy);
+    const [top, below, fy] = [r0 * cols, Math.min(rows - 1, r0 + 1) * cols, gy - r0];
+    for (let x = 0; x < w; x++) {
+      const gx = Math.min(cols - 1, Math.max(0, (x + 0.5) / tile - 0.5));
+      const c0 = Math.floor(gx);
+      const [c1, fx] = [Math.min(cols - 1, c0 + 1), gx - c0];
+      const light = (paper[top + c0] * (1 - fx) + paper[top + c1] * fx) * (1 - fy) + (paper[below + c0] * (1 - fx) + paper[below + c1] * fx) * fy;
+      const gain = 255 / Math.max(floor, light);
+      const i = (y * w + x) * 4;
+      rgba[i] *= gain;
+      rgba[i + 1] *= gain;
+      rgba[i + 2] *= gain;
+    }
+  }
+  return rgba;
+}
+
 export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: ScanFilter): Uint8ClampedArray {
   if (filter === 'original') return rgba;
+  levelLight(rgba, w, h);
   if (filter === 'magic') {
     // Per-channel stretch: removes the lamp tint and makes the paper white.
     for (let c = 0; c < 3; c++) {
@@ -213,8 +277,13 @@ export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, f
     }
     return rgba;
   }
-  return grayToRgba(adaptiveBw(toGray(rgba), w, h), rgba);
+  const gray = toGray(rgba);
+  // On a blank page Otsu would split the paper's own grain, so ink must also be clearly darker than paper.
+  return grayToRgba(binarize(gray, Math.min(otsu(gray).threshold, 215)), rgba);
 }
+
+/** Brighter pixels are paper, never ink. */
+const PAPER_LUMINANCE = 210;
 
 /** Turns paper transparent, keeps the ink colour and crops to the signature. Null when no ink is found. */
 export function extractSignature(rgba: Uint8ClampedArray, w: number, h: number): { rgba: Uint8ClampedArray; w: number; h: number } | null {
@@ -226,7 +295,7 @@ export function extractSignature(rgba: Uint8ClampedArray, w: number, h: number):
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      const on = ink[i] === 0 && gray[i] <= threshold + 25;
+      const on = ink[i] === 0 && gray[i] <= PAPER_LUMINANCE && gray[i] <= threshold + 25;
       const soft = on ? Math.min(255, 110 + (threshold + 25 - gray[i]) * 3) : 0;
       rgba[i * 4 + 3] = soft;
       if (soft > 0) {

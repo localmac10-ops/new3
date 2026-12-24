@@ -6,6 +6,14 @@ import { getProfile, subscribeProfile } from '../../core/deviceTier';
 export const pagePool = new CanvasPool(() => getProfile().maxLiveCanvases);
 subscribeProfile(() => pagePool.trim());
 
+const strokes = new Set<() => void>();
+/** Registers a way to drop a half-finished stroke or drag. */
+export function onStrokeCancel(cancel: () => void): () => void {
+  strokes.add(cancel);
+  return () => strokes.delete(cancel);
+}
+export const cancelStrokes = () => strokes.forEach((cancel) => cancel());
+
 /** Pages near the screen, so a page evicted inside the preload margin is redrawn when scrolled to. */
 export const nearPages = new Map<string, { host: HTMLElement; ensure(): void }>();
 

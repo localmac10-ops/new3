@@ -24,4 +24,14 @@ export const TOOLS: ToolInfo[] = [
   { id: 'scan', label: 'Scan', icon: Camera, blurb: 'Camera or photos to PDF' },
 ];
 
+/** The phone dock: six slots, the first tool of each opens by default. Scanning starts from Pages. */
+export const DOCK: { label: string; tools: ToolId[] }[] = [
+  { label: 'Pages', tools: ['organize', 'stamp'] },
+  { label: 'Edit', tools: ['text', 'annotate'] },
+  { label: 'Sign', tools: ['sign', 'forms'] },
+  { label: 'Redact', tools: ['redact'] },
+  { label: 'OCR', tools: ['ocr'] },
+  { label: 'Compress', tools: ['compress'] },
+];
+
 export const toolInfo = (id: ToolId) => TOOLS.find((t) => t.id === id) as ToolInfo;

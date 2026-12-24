@@ -15,7 +15,7 @@ A private PDF studio that runs entirely in the browser. Files, scans, signatures
 | OCR | English and Hindi, adds a searchable text layer |
 | Compress | Presets or a target size, with a before and after view |
 | Stamp | Watermarks and page numbers |
-| Scan | Camera or photos to PDF, with clean-up filters |
+| Scan | Camera or photos to PDF, with turning, cropping and clean-up filters |
 
 ## Run it
 
@@ -38,23 +38,25 @@ npm run test:e2e                       # builds, then runs at 375Ã—812 and 1440Ã
 
 ## Host it
 
-Upload `dist/` to any static host. Serve it over HTTPS (service workers and the camera need it) and from the root of a domain or subdomain, because the app's paths start at `/`. The first visit loads about 95 kB of compressed script; PDF engines load when a file is opened, and the OCR pack (about 7 MB) downloads only when asked for.
+Upload `dist/` to any static host. Serve it over HTTPS (service workers and the camera need it) and from the root of a domain or subdomain, because the app's paths start at `/`. The first visit loads about 100 kB, compressed; PDF engines load when a file is opened, and the OCR pack (about 7 MB) downloads only when asked for.
 
 ## Good to know
 
 - **Editing text covers the old words, it does not delete them.** The original text stays in the file under the replacement. To remove something secret, use Redact.
 - **Redaction cannot be undone** once applied. Redacted pages become images, so run OCR on them if you need searchable text.
 - Opening a password-protected PDF asks for its password and saves an unprotected copy.
+- **The last 10 documents are kept as drafts** in the browser's storage, so Home and a crash lose nothing. Delete them from the start screen or in Settings. Close removes the open document at once.
 - Browsers: Chrome or Edge 111+, Safari 16.4+, Firefox 128+.
 
 ## Layout
 
 ```
-src/core        coordinates, PDF loading and export, storage, device tiers, canvas pool
-src/engines     one module per tool
+src/core        PDF loading and export, storage, device tiers, canvas pool, and one engine per tool
 src/workers     image and OCR workers, job queue
-src/store       document state with undo, session, UI state
-src/components  interface
+src/store       document state with undo, session, preferences, UI state
+src/components  interface: layout, viewer, tools, settings
+src/tests       unit tests
+e2e             browser tests
 scripts         copies the pdf.js and Tesseract files into public/, draws the icons
 ```
 

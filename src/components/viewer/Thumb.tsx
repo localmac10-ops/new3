@@ -1,0 +1,66 @@
+import { useEffect, useRef, useState } from 'react';
+import type { PageRef } from '../../types/pdf';
+import { displaySize, pageRotation } from '../../core/coordinates';
+import { renderPageBlob } from '../../core/pdfLoader';
+import { useProfile } from '../hooks';
+
+const cache = new Map<string, string>();
+const CACHE_LIMIT = 240;
+let lane: Promise<unknown> = Promise.resolve();
+
+/** Thumbnails are small JPEGs, drawn strictly one after another. */
+function thumbnail(page: PageRef, width: number, wanted: () => boolean): Promise<string | null> {
+  const key = `${page.sourceId}:${page.sourceIndex}:${pageRotation(page)}:${width}`;
+  const hit = cache.get(key);
+  if (hit) {
+    // Used again: last in line to be dropped.
+    cache.delete(key);
+    cache.set(key, hit);
+    return Promise.resolve(hit);
+  }
+  const job = lane.then(async () => {
+    if (!wanted()) return null;
+    const { w } = displaySize(page.view, pageRotation(page));
+    const url = URL.createObjectURL(await renderPageBlob(page, width / w, 'image/jpeg', 0.75));
+    cache.set(key, url);
+    if (cache.size > CACHE_LIMIT) {
+      const [oldKey, oldUrl] = cache.entries().next().value as [string, string];
+      URL.revokeObjectURL(oldUrl);
+      cache.delete(oldKey);
+    }
+    return url;
+  });
+  lane = job.catch(() => undefined);
+  return job;
+}
+
+/** Page picture that exists only while it is near the screen. */
+export function Thumb({ page }: { page: PageRef }) {
+  const { thumbnailWidthPx } = useProfile();
+  const box = useRef<HTMLDivElement>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const { w, h } = displaySize(page.view, pageRotation(page));
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let near = false;
+    let live = true;
+    const io = new IntersectionObserver(([e]) => {
+      near = e.isIntersecting;
+      if (!near) return setUrl(null);
+      void thumbnail(page, thumbnailWidthPx * Math.min(2, window.devicePixelRatio || 1), () => live && near).then((u) => live && near && u && setUrl(u), () => undefined);
+    }, { rootMargin: '150px' });
+    io.observe(el);
+    return () => {
+      live = false;
+      io.disconnect();
+    };
+  }, [page, thumbnailWidthPx]);
+  return (
+    <div className="flex aspect-[3/4] items-center justify-center">
+      <div ref={box} className="page-skeleton overflow-hidden rounded-[2px] shadow-page" style={{ aspectRatio: `${w} / ${h}`, ...(w / h > 0.75 ? { width: '100%' } : { height: '100%' }) }}>
+        {url && <img src={url} alt="" draggable={false} className="size-full" />}
+      </div>
+    </div>
+  );
+}

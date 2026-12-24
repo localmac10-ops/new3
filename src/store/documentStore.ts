@@ -19,6 +19,8 @@ export interface HistoryEntry {
 }
 
 export interface DocState {
+  /** Names the draft on the device this document is saved to. */
+  id: string;
   name: string;
   content: DocContent | null;
   undo: HistoryEntry[];
@@ -28,10 +30,10 @@ export interface DocState {
 }
 
 export const NO_STAMPS: Stamps = { watermark: null, numbering: null };
-const HISTORY_LIMIT = 200;
+const HISTORY_LIMIT = 100;
 const MERGE_WINDOW_MS = 1200;
 
-export const docStore = createStore<DocState>({ name: '', content: null, undo: [], redo: [], dirty: false });
+export const docStore = createStore<DocState>({ id: '', name: '', content: null, undo: [], redo: [], dirty: false });
 export const useDoc = <R,>(select: (s: DocState) => R): R => useStore(docStore, select);
 
 export function newId(): string {
@@ -172,12 +174,12 @@ export function registerSource(src: SourceMeta): void {
   docStore.set({ content: { ...c, sources: { ...c.sources, [src.id]: src } } });
 }
 
-export function openContent(name: string, content: DocContent, dirty = false): void {
-  docStore.set({ name, content, undo: [], redo: [], dirty });
+export function openContent(name: string, content: DocContent, dirty = false, id = newId()): void {
+  docStore.set({ id, name, content, undo: [], redo: [], dirty });
 }
 
 export function closeDocument(): void {
-  docStore.set({ name: '', content: null, undo: [], redo: [], dirty: false });
+  docStore.set({ id: '', name: '', content: null, undo: [], redo: [], dirty: false });
 }
 
 /** Every blob the current state or its history can still reach. */

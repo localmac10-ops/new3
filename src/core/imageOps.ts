@@ -239,3 +239,24 @@ export function extractSignature(rgba: Uint8ClampedArray, w: number, h: number):
   }
   return { rgba: out, w: cw, h: ch };
 }
+
+/* ---------- Crop box of a scan, in fractions of the upright image ---------- */
+
+export interface CropBox { x: number; y: number; w: number; h: number }
+export const FULL_CROP: CropBox = { x: 0, y: 0, w: 1, h: 1 };
+export type CropCorner = 'tl' | 'tr' | 'bl' | 'br';
+const MIN_CROP = 0.1;
+
+/** Moves one corner; the opposite one stays. The box never leaves the image or collapses. */
+export function dragCorner(c: CropBox, corner: CropCorner, x: number, y: number): CropBox {
+  const [right, bottom] = [c.x + c.w, c.y + c.h];
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const [x0, x1] = corner[1] === 'l' ? [clamp(x, 0, right - MIN_CROP), right] : [c.x, clamp(x, c.x + MIN_CROP, 1)];
+  const [y0, y1] = corner[0] === 't' ? [clamp(y, 0, bottom - MIN_CROP), bottom] : [c.y, clamp(y, c.y + MIN_CROP, 1)];
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** The same cut after the image turned 90 degrees clockwise. */
+export function turnCrop(c: CropBox): CropBox {
+  return { x: 1 - (c.y + c.h), y: c.x, w: c.h, h: c.w };
+}

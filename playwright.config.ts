@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 // Real service worker, real Web Workers, real files: these tests run against the production build.
 export default defineConfig({
-  testDir: 'tests/e2e',
+  testDir: 'e2e',
   timeout: 60_000,
   workers: 3,
   fullyParallel: true,

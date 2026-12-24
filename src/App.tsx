@@ -1,17 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { docStore, redo, removeObjects, undo, useDoc } from './store/documentStore';
-import { setTool, toast, uiStore, useUi } from './store/uiStore';
-import { loadSession, takeSharedFiles, type SavedSession } from './core/storage';
-import { TopBar } from './components/TopBar';
-import { EmptyDropzone } from './components/EmptyDropzone';
-import { JobOverlay, PasswordDialog, Toasts } from './components/Feedback';
+import { toast, uiStore, useUi } from './store/uiStore';
+import { listDrafts, takeSharedFiles, type SavedSession } from './core/storage';
+import { usePrefs } from './store/prefsStore';
+import { TopBar } from './components/layout/TopBar';
+import { EmptyDropzone } from './components/viewer/EmptyDropzone';
+import { JobOverlay, PasswordDialog, Toasts } from './components/layout/Feedback';
 import { useKeyboardInset } from './components/hooks';
 import { Button, Modal } from './components/ui';
 
-const Workspace = lazy(() => import('./components/Workspace'));
-const SettingsModal = lazy(() => import('./components/SettingsModal'));
-const ExportModal = lazy(() => import('./components/ExportModal'));
-const ScanPanel = lazy(() => import('./components/tools/ScanPanel'));
+const Workspace = lazy(() => import('./components/layout/Workspace'));
+const MemoryHud = lazy(() => import('./components/layout/MemoryHud'));
+const SettingsModal = lazy(() => import('./components/settings/SettingsModal'));
+const ExportModal = lazy(() => import('./components/settings/ExportModal'));
+const CameraScannerModal = lazy(() => import('./components/tools/CameraScannerModal'));
 
 /** pdf.js and friends load with the first document, not with the start screen. */
 async function withSession(run: (s: typeof import('./store/session')) => Promise<unknown>): Promise<void> {
@@ -24,6 +26,8 @@ async function withSession(run: (s: typeof import('./store/session')) => Promise
 }
 const open = (files: File[], mode: 'open' | 'append') => withSession((s) => s.openFiles(files, mode));
 
+const ACCEPT = 'application/pdf,image/jpeg,image/png,image/webp';
+
 interface LaunchQueue {
   setConsumer(fn: (p: { files?: FileSystemFileHandle[] }) => void): void;
 }
@@ -34,10 +38,10 @@ const isTyping = (t: EventTarget | null) =>
 export function App() {
   const hasDoc = useDoc((s) => s.content !== null);
   const modal = useUi((s) => s.modal);
-  const tool = useUi((s) => s.tool);
+  const hud = usePrefs((p) => p.hud);
   const picker = useRef<HTMLInputElement>(null);
   const [waiting, setWaiting] = useState<File[] | null>(null);
-  const [saved, setSaved] = useState<SavedSession | null>(null);
+  const [drafts, setDrafts] = useState<SavedSession[]>([]);
   const [dragging, setDragging] = useState(false);
   useKeyboardInset();
 
@@ -47,7 +51,12 @@ export function App() {
     if (docStore.get().content) setWaiting(files);
     else void open(files, 'open');
   }, []);
-  const pick = useCallback(() => picker.current?.click(), []);
+  const pick = useCallback((accept = ACCEPT) => {
+    if (!picker.current) return;
+    picker.current.accept = accept;
+    picker.current.click();
+  }, []);
+  const pickAny = useCallback(() => pick(), [pick]);
 
   // Start-up: recovery offer, files shared from other apps, files opened from the system.
   const started = useRef(false);
@@ -69,10 +78,10 @@ export function App() {
     });
   }, [receive]);
 
-  // Settings can delete the saved document, so look again whenever a dialog closes.
+  // Settings can delete drafts, so look again whenever a dialog closes.
   useEffect(() => {
-    if (hasDoc) setSaved(null);
-    else if (modal === null && !docStore.get().content) void loadSession().then((s) => docStore.get().content || setSaved(s));
+    if (hasDoc) setDrafts([]);
+    else if (modal === null) void listDrafts().then((d) => docStore.get().content || setDrafts(d));
   }, [hasDoc, modal]);
 
   // Autosave lives in the document bundle, so it starts with the first document.
@@ -138,21 +147,22 @@ export function App() {
         receive([...e.dataTransfer.files]);
       }}
     >
-      <TopBar onOpen={pick} />
+      <TopBar onOpen={pickAny} onHome={() => void withSession((s) => s.goHome())} />
+      {hud && <Suspense fallback={null}><MemoryHud /></Suspense>}
       {hasDoc ? (
-        <Suspense fallback={<div className="desk flex-1" />}><Workspace onOpen={pick} /></Suspense>
+        <Suspense fallback={<div className="desk flex-1" />}><Workspace onOpen={pickAny} /></Suspense>
       ) : (
         <EmptyDropzone
-          onOpen={pick} onScan={() => setTool('scan')} saved={saved}
-          onRestore={() => saved && void withSession((s) => s.restoreSession(saved)).then(() => setSaved(null))}
-          onForget={() => {
-            setSaved(null);
-            void withSession((s) => s.closeAndForget());
+          onOpen={pick} drafts={drafts}
+          onRestore={(d) => void withSession((s) => s.restoreSession(d))}
+          onForget={(d) => {
+            setDrafts(drafts.filter((x) => x.id !== d.id));
+            void withSession((s) => s.forgetDraft(d.id));
           }}
         />
       )}
       <input
-        ref={picker} type="file" hidden multiple accept="application/pdf,image/jpeg,image/png,image/webp" aria-label="Open files" data-testid="file-input"
+        ref={picker} type="file" hidden multiple accept={ACCEPT} aria-label="Open files" data-testid="file-input"
         onChange={(e) => {
           const files = [...(e.target.files ?? [])];
           e.target.value = '';
@@ -172,14 +182,12 @@ export function App() {
           </>
         }>
           <p className="text-sm leading-relaxed text-fog-300">
-            Add {waiting.length === 1 ? 'this file' : `these ${waiting.length} files`} to the end of the document, or open {waiting.length === 1 ? 'it' : 'them'} in its place? Edits you have not saved are lost when another document opens.
+            Add {waiting.length === 1 ? 'this file' : `these ${waiting.length} files`} to the end of the document, or open {waiting.length === 1 ? 'it' : 'them'} in its place? The open document stays in your drafts.
           </p>
         </Modal>
       )}
       <Suspense>
-        {!hasDoc && tool === 'scan' && (
-          <Modal title="Scan to PDF" onClose={() => setTool('view')}><ScanPanel /></Modal>
-        )}
+        {modal === 'scan' && <CameraScannerModal />}
         {modal === 'settings' && <SettingsModal />}
         {modal === 'export' && hasDoc && <ExportModal />}
       </Suspense>

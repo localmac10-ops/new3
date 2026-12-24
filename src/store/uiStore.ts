@@ -16,8 +16,7 @@ export interface Toast {
 
 export interface UiState {
   tool: ToolId;
-  toolGridOpen: boolean;
-  modal: 'settings' | 'export' | null;
+  modal: 'settings' | 'export' | 'scan' | null;
   /** Object being edited on the page. */
   selectedId: string | null;
   zoom: number;
@@ -36,14 +35,16 @@ export interface UiState {
 }
 
 export const uiStore = createStore<UiState>({
-  tool: 'view', toolGridOpen: false, modal: null, selectedId: null, zoom: 1, currentPage: 0, scrollTo: null,
+  tool: 'view', modal: null, selectedId: null, zoom: 1, currentPage: 0, scrollTo: null,
   annotateMode: 'highlight', highlightColor: '#FFE066', inkColor: '#E5283C', inkWidth: 2, textMode: 'edit',
   formMode: 'fill', pendingSignature: null, password: null, toasts: [],
 });
 export const useUi = <R,>(select: (s: UiState) => R): R => useStore(uiStore, select);
 
 export function setTool(tool: ToolId): void {
-  uiStore.set({ tool, toolGridOpen: false, selectedId: null, pendingSignature: null });
+  // Scanning happens in its own window, over whatever is open.
+  if (tool === 'scan') uiStore.set({ modal: 'scan' });
+  else uiStore.set({ tool, selectedId: null, pendingSignature: null });
 }
 
 let toastId = 0;

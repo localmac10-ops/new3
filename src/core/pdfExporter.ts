@@ -6,10 +6,10 @@ import {
 import type { DocContent, FieldObject, PageRef, PdfObject, Rect, SourceMeta, TextObject } from '../types/pdf';
 import { localToPdf, pageRotation, visualSize } from './coordinates';
 import { loadPdf, reconcileForm, savePdf, setPageOrder, stripMetadata } from './pdfOps';
-import { FontBook, splitRuns } from '../engines/fontEngine';
-import { LINE_HEIGHT } from '../engines/textLayout';
-import { drawStamps } from '../engines/stampEngine';
-import { INK_TENSION, inkPath } from '../engines/annotationEngine';
+import { FontBook, splitRuns } from './fontEngine';
+import { LINE_HEIGHT } from './textLayout';
+import { drawStamps } from './stampEngine';
+import { INK_TENSION, inkPath } from './annotationEngine';
 
 export interface ExportOptions {
   flattenForms?: boolean;

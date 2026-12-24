@@ -4,14 +4,14 @@ import {
   closeDocument, commit, docStore, NO_STAMPS, openContent, referencedBlobKeys, registerSource, requireContent, setPages,
 } from './documentStore';
 import { setTool, toast, uiStore } from './uiStore';
-import { clearSession, deleteBlob, getBytes, pruneBlobs, saveSession, type SavedSession } from '../core/storage';
+import { deleteBlob, deleteDraft, getBytes, listDrafts, pruneStorage, saveSession, type SavedSession } from '../core/storage';
 import { importPdf, PasswordCancelled, releaseUnusedDocs, type AskPassword, type LoadedSource } from '../core/pdfLoader';
 import { isAbort, runJob, type JobContext } from '../workers/jobQueue';
 import type { ExportOptions } from '../core/pdfExporter';
-import type { AuditReport } from '../engines/redactionEngine';
-import type { CompressionLevel, CompressionResult } from '../engines/compressionEngine';
-import type { OcrOptions, OcrOutcome } from '../engines/ocrEngine';
-import type { PaperSize } from '../engines/cameraScanEngine';
+import type { AuditReport } from '../core/redactionEngine';
+import type { CompressionLevel, CompressionResult } from '../core/compressionEngine';
+import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
+import type { PaperSize } from '../core/cameraScanEngine';
 
 export const readSource = (s: SourceMeta) => getBytes(s.blobKey);
 
@@ -52,12 +52,12 @@ export const baseName = (name: string) => name.replace(/\.pdf$/i, '') || 'docume
 
 async function tidy(): Promise<void> {
   await releaseUnusedDocs();
-  await pruneBlobs(referencedBlobKeys());
+  await pruneStorage(referencedBlobKeys());
 }
 
 async function loadFile(file: File, job: JobContext): Promise<LoadedSource> {
   job.detail(file.name);
-  const { imagesToPdf } = isPdf(file) ? { imagesToPdf: null } : await import('../engines/cameraScanEngine');
+  const { imagesToPdf } = isPdf(file) ? { imagesToPdf: null } : await import('../core/cameraScanEngine');
   const bytes = imagesToPdf
     ? await imagesToPdf([file], 'fit', { ...job, each: async (items, step) => Promise.all(items.map(step)) })
     : new Uint8Array(await file.arrayBuffer());
@@ -76,6 +76,7 @@ export async function openFiles(files: File[], mode: 'open' | 'append'): Promise
       await job.each(usable, async (file, i) => {
         const loaded = await loadFile(file, job);
         if (mode === 'open' && i === 0) {
+          await keepAsDraft();
           openContent(baseName(file.name.replace(/\.(jpe?g|png|webp)$/i, '')), contentOf(loaded));
           uiStore.set({ selectedId: null, currentPage: 0, zoom: 1 });
           await tidy();
@@ -89,20 +90,38 @@ export async function openFiles(files: File[], mode: 'open' | 'append'): Promise
 }
 
 export async function restoreSession(s: SavedSession): Promise<void> {
-  openContent(s.name, s.content, true);
+  openContent(s.name, s.content, s.dirty, s.id);
+  uiStore.set({ selectedId: null, currentPage: 0, zoom: 1 });
 }
 
-export async function closeAndForget(): Promise<void> {
-  await clearSession();
-  closeDocument();
-  setTool('view');
+/** Back to the start screen. The document stays on the device as a draft. */
+export async function goHome(): Promise<void> {
+  await attempt(async () => {
+    await keepAsDraft();
+    closeDocument();
+    setTool('view');
+    await tidy();
+  });
+}
+
+export async function forgetDraft(id: string): Promise<void> {
+  await deleteDraft(id);
   await tidy();
 }
 
-/** Frees storage: drops undo copies, or with nothing open, every saved document. */
+export async function closeAndForget(): Promise<void> {
+  const { id } = docStore.get();
+  clearTimeout(timer);
+  closeDocument();
+  setTool('view');
+  await forgetDraft(id);
+}
+
+/** Frees storage: drops undo copies and every draft except the open document. */
 export async function clearOldCopies(): Promise<void> {
-  if (docStore.get().content) docStore.set({ undo: [], redo: [] });
-  else await clearSession();
+  const { id, content } = docStore.get();
+  if (content) docStore.set({ undo: [], redo: [] });
+  for (const d of await listDrafts()) if (d.id !== id) await deleteDraft(d.id);
   await tidy();
 }
 
@@ -126,15 +145,17 @@ async function currentBytes(content: DocContent, opts: ExportOptions = {}): Prom
 
 /** Replaces the document by new bytes. Undoable changes keep the old file on disk, never in memory. */
 async function replaceDocument(bytes: Uint8Array, label: string, undoable: boolean): Promise<void> {
-  const { name } = docStore.get();
+  const { name, id } = docStore.get();
   const before = requireContent();
   const loaded = await importPdf(bytes, name);
   const after = contentOf(loaded);
   if (undoable) commit(label, [{ t: 'base', before, after }]);
   else {
-    openContent(name, after, true);
+    const old = referencedBlobKeys();
+    openContent(name, after, true, id);
     // The autosave is debounced; overwrite the old recovery record right now.
-    await saveSession({ name, content: after, savedAt: Date.now() }).catch(() => undefined);
+    await saveSession(snapshot(after, true)).catch(() => undefined);
+    for (const key of old) await deleteBlob(key);
   }
   await tidy();
 }
@@ -171,7 +192,7 @@ export async function redactDocument(dpi: number): Promise<AuditReport | undefin
         terms.push(...o.terms);
       }
       if (marks.size === 0) throw new Error('Mark at least one area first.');
-      const engine = await import('../engines/redactionEngine');
+      const engine = await import('../core/redactionEngine');
       const plan = { marks, terms };
       job.detail('Preparing');
       const rest = { ...content, objects: content.objects.filter((o) => o.kind !== 'redact') };
@@ -200,7 +221,7 @@ export async function ocrCurrent(targets: number[], opts: OcrOptions): Promise<O
     runJob('Reading text', async (job) => {
       const content = requireContent();
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
-      const { ocrDocument } = await import('../engines/ocrEngine');
+      const { ocrDocument } = await import('../core/ocrEngine');
       const out = await withBakedCopy(content, (bytes, pages) => ocrDocument(bytes, pages, targets, opts, job));
       if (out.pagesDone > 0) await replaceDocument(out.bytes.slice(), 'Add text layer', true);
       return out;
@@ -214,7 +235,7 @@ export async function compressCurrent(level: CompressionLevel): Promise<{ result
       const content = requireContent();
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
       const original = await currentBytes(content);
-      const { compressPdf } = await import('../engines/compressionEngine');
+      const { compressPdf } = await import('../core/compressionEngine');
       return { result: await compressPdf(original, level, job), original };
     }),
   );
@@ -226,12 +247,13 @@ export const useCompressed = (bytes: Uint8Array) =>
 export async function openImagesAsPdf(images: Blob[], paper: PaperSize, name: string, mode: 'open' | 'append'): Promise<boolean> {
   const ok = await attempt(() =>
     runJob('Building PDF', async (job) => {
-      const { imagesToPdf } = await import('../engines/cameraScanEngine');
+      const { imagesToPdf } = await import('../core/cameraScanEngine');
       const loaded = await importPdf(await imagesToPdf(images, paper, job), `${name}.pdf`);
       if (mode === 'append') {
         registerSource(loaded.source);
         setPages('Add scan', [...requireContent().pages, ...loaded.pages]);
       } else {
+        await keepAsDraft();
         openContent(name, contentOf(loaded), true);
         await tidy();
       }
@@ -275,14 +297,29 @@ export async function shareBlob(blob: Blob, name: string): Promise<void> {
 /* ---------- Crash recovery ---------- */
 
 let timer: ReturnType<typeof setTimeout> | undefined;
-let lastSaved: DocContent | null = null;
+let lastSaved: { content: DocContent; dirty: boolean } | null = null;
+
+function snapshot(content: DocContent, open: boolean): SavedSession {
+  const { id, name, dirty } = docStore.get();
+  return { id, name, content, dirty, open, savedAt: Date.now() };
+}
+
+/** Saves the open document before something else takes its place. Throws if the device cannot store it. */
+async function keepAsDraft(): Promise<void> {
+  const { content } = docStore.get();
+  if (!content) return;
+  clearTimeout(timer);
+  await saveSession(snapshot(content, false)).catch(() => {
+    throw new Error('This document could not be stored on the device. Save it as a PDF first.');
+  });
+}
 
 export function startAutosave(): () => void {
   const save = () => {
-    const { content, name } = docStore.get();
-    if (!content || content === lastSaved) return;
-    lastSaved = content;
-    saveSession({ name, content, savedAt: Date.now() }).catch(() => {
+    const { content, dirty } = docStore.get();
+    if (!content || (content === lastSaved?.content && dirty === lastSaved.dirty)) return;
+    lastSaved = { content, dirty };
+    saveSession(snapshot(content, true)).catch(() => {
       toast('Edits could not be saved for recovery. Device storage may be full.', 'error');
     });
   };
@@ -293,6 +330,8 @@ export function startAutosave(): () => void {
   // Mobile browsers may kill a hidden tab without warning.
   const flush = () => document.visibilityState === 'hidden' && save();
   const off = docStore.subscribe(schedule);
+  lastSaved = null;
+  schedule(); // the document was opened before this started
   document.addEventListener('visibilitychange', flush);
   return () => {
     off();
@@ -307,7 +346,7 @@ export async function exportPageImages(format: 'jpeg' | 'png', name: string, sel
     runJob('Exporting images', async (job) => {
       const content = requireContent();
       if (countMarks(content)) throw new Error('Apply or remove the redaction marks first.');
-      const { pagesToImages } = await import('../engines/organizerEngine');
+      const { pagesToImages } = await import('../core/organizerEngine');
       return withBakedCopy(content, (_bytes, pages) =>
         pagesToImages(pages.filter((_, i) => selected.size === 0 || selected.has(content.pages[i].id)), format, 150, name, job),
       );

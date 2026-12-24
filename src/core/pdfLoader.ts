@@ -104,7 +104,13 @@ async function removeEncryption(doc: PDFDocumentProxy, info: { Title?: string; A
 }
 
 /** Stores a PDF on the device and opens it. The bytes do not stay in this thread's heap. */
+/** The header may follow a little junk, but must start within the first kilobyte. */
+export function looksLikePdf(bytes: Uint8Array): boolean {
+  return String.fromCharCode(...bytes.subarray(0, 1024)).includes('%PDF-');
+}
+
 export async function importPdf(bytes: Uint8Array, name: string, ask?: AskPassword): Promise<LoadedSource> {
+  if (!looksLikePdf(bytes)) throw new Error('This file is not a valid PDF, or it is badly damaged.');
   const id = newId();
   const blobKey = `pdf-${id}`;
   let size = bytes.byteLength;

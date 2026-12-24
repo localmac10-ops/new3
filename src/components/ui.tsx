@@ -6,8 +6,8 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 type Tone = 'primary' | 'secondary' | 'ghost';
 const TONES: Record<Tone, string> = {
   primary: 'bg-red-deep text-white hover:bg-red-line active:bg-red-deep',
-  secondary: 'bg-ink-800 text-fog-100 ring-1 ring-inset ring-white/8 hover:bg-ink-700',
-  ghost: 'text-fog-200 hover:bg-white/6 hover:text-fog-100',
+  secondary: 'bg-ink-800 text-fog-100 ring-1 ring-inset ring-line/8 hover:bg-ink-700',
+  ghost: 'text-fog-200 hover:bg-line/6 hover:text-fog-100',
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -45,7 +45,7 @@ export function IconButton({ icon: Icon, label, active, className, ...rest }: Ic
       aria-pressed={active}
       className={cx(
         'inline-flex size-11 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-30',
-        active ? 'bg-red-line/16 text-red-soft' : 'text-fog-300 hover:bg-white/6 hover:text-fog-100', className,
+        active ? 'bg-red-line/16 text-red-soft' : 'text-fog-300 hover:bg-line/6 hover:text-fog-100', className,
       )}
       {...rest}
     >
@@ -63,7 +63,7 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
   value: T; options: SegmentOption<NoInfer<T>>[]; onChange: (v: NoInfer<T>) => void; label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex rounded-xl bg-ink-950 p-1 ring-1 ring-inset ring-white/6">
+    <div role="radiogroup" aria-label={label} className="flex rounded-xl bg-ink-950 p-1 ring-1 ring-inset ring-line/6">
       {options.map(({ value: v, label: text, icon: Icon }) => (
         <button
           key={v}
@@ -73,7 +73,7 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           onClick={() => onChange(v)}
           className={cx(
             'flex min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[13px] font-semibold transition-colors',
-            v === value ? 'bg-ink-700 text-white shadow-sm' : 'text-fog-400 hover:text-fog-100',
+            v === value ? 'bg-raised text-fog-50 shadow-sm' : 'text-fog-400 hover:text-fog-100',
           )}
         >
           {Icon && <Icon size={15} className="shrink-0" aria-hidden />}
@@ -116,7 +116,7 @@ export function Toggle({ label, hint, checked, onChange }: { label: string; hint
 }
 
 export const inputClass =
-  'w-full min-h-11 rounded-lg bg-ink-950 px-3 py-2 text-base text-fog-100 ring-1 ring-inset ring-white/10 placeholder:text-ink-500 focus:outline-none focus:ring-2 focus:ring-red-line md:text-sm';
+  'w-full min-h-11 rounded-lg bg-ink-950 px-3 py-2 text-base text-fog-100 ring-1 ring-inset ring-line/10 placeholder:text-ink-500 focus:outline-none focus:ring-2 focus:ring-red-line md:text-sm';
 
 export function Labeled({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -141,14 +141,14 @@ export function Swatches({ colors, value, onChange, label }: { colors: string[];
           className="flex size-10 items-center justify-center rounded-full"
         >
           <span
-            className={cx('size-6 rounded-full ring-1 ring-white/25', c.toLowerCase() === value.toLowerCase() && 'outline-2 outline-offset-3 outline-white')}
+            className={cx('size-6 rounded-full ring-1 ring-line/25', c.toLowerCase() === value.toLowerCase() && 'outline-2 outline-offset-3 outline-fog-50')}
             style={{ background: c }}
           />
         </button>
       ))}
       <label className="relative flex size-10 cursor-pointer items-center justify-center" title="Custom colour">
         <span className="sr-only">Custom colour</span>
-        <span aria-hidden className="size-6 rounded-full ring-1 ring-white/25" style={{ background: 'conic-gradient(#ff5b5b, #ffd84d, #4ddb8b, #4db8ff, #a06bff, #ff5b5b)' }} />
+        <span aria-hidden className="size-6 rounded-full ring-1 ring-line/25" style={{ background: 'conic-gradient(#ff5b5b, #ffd84d, #4ddb8b, #4db8ff, #a06bff, #ff5b5b)' }} />
         <input type="color" value={value} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 size-full cursor-pointer opacity-0" />
       </label>
     </div>
@@ -188,7 +188,8 @@ window.addEventListener('popstate', () => {
     return;
   }
   guarded = false;
-  layers.pop()?.close();
+  // Closing removes the layer. One that stays open, to ask something first, keeps its place.
+  layers[layers.length - 1]?.close();
   settle();
 });
 export function useBackToClose(open: boolean, close: () => void): void {
@@ -215,11 +216,19 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
     box.current?.focus();
     return () => before?.focus();
   }, []);
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
+  // On the document, because focus falls back to the page when a focused button gets disabled.
+  const latestClose = useRef(onClose);
+  latestClose.current = onClose;
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || [...document.querySelectorAll('[role="dialog"]')].at(-1) !== box.current) return;
       e.stopPropagation();
-      onClose();
-    }
+      latestClose.current();
+    };
+    document.addEventListener('keydown', onEscape);
+    return () => document.removeEventListener('keydown', onEscape);
+  }, []);
+  const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== 'Tab' || !box.current) return;
     const items = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled),input,textarea,select,a[href]')];
     const [first, last] = [items[0], items[items.length - 1]];
@@ -240,7 +249,7 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
         aria-label={title}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="rise flex max-h-[92dvh] w-full flex-col rounded-t-2xl bg-ink-900 shadow-float outline-none ring-1 ring-white/8 md:max-w-lg md:rounded-2xl"
+        className="rise flex max-h-[92dvh] w-full flex-col rounded-t-2xl bg-ink-900 shadow-float outline-none ring-1 ring-line/8 md:max-w-lg md:rounded-2xl"
         style={{ marginBottom: 'var(--kb, 0px)' }}
       >
         <header className="flex items-center justify-between py-2 pl-5 pr-2">
@@ -248,7 +257,7 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
           <IconButton icon={X} label="Close" onClick={onClose} />
         </header>
         <div className="thin-scroll space-y-5 overflow-y-auto px-5 pb-5">{children}</div>
-        {footer && <footer className="flex gap-2 border-t border-white/6 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{footer}</footer>}
+        {footer && <footer className="flex gap-2 border-t border-line/6 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{footer}</footer>}
       </div>
     </div>
   );

@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Check, Download, Minimize2 } from 'lucide-react';
-import { PRESETS, SIZE_LIMITS, type CompressionLevel, type CompressionResult } from '../../engines/compressionEngine';
+import { PRESETS, SIZE_LIMITS, type CompressionLevel, type CompressionResult } from '../../core/compressionEngine';
 import { compressCurrent, downloadBlob, useCompressed as applyCompressed } from '../../store/session';
 import { toast, useUi } from '../../store/uiStore';
 import { useDoc } from '../../store/documentStore';
-import { CompareLoupe } from '../CompareLoupe';
+import { CompareLoupe } from './CompareLoupe';
 import { Button, cx, formatBytes, Hint } from '../ui';
 
 const LEVELS: CompressionLevel[] = ['lossless', 'high', 'ebook', 'screen'];
@@ -27,7 +27,7 @@ export default function CompressPanel() {
       <div role="radiogroup" aria-label="Compression level" className="space-y-2">
         {LEVELS.map((l) => (
           <button key={l} type="button" role="radio" aria-checked={l === level} onClick={() => setLevel(l)}
-            className={cx('flex w-full items-center gap-3 rounded-xl p-3 text-left transition-colors', l === level ? 'bg-red-line/12 ring-2 ring-inset ring-red-line' : 'bg-ink-800 ring-1 ring-inset ring-white/6 hover:bg-ink-700')}>
+            className={cx('flex w-full items-center gap-3 rounded-xl p-3 text-left transition-colors', l === level ? 'bg-red-line/12 ring-2 ring-inset ring-red-line' : 'bg-ink-800 ring-1 ring-inset ring-line/6 hover:bg-ink-700')}>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-semibold">{PRESETS[l].label}</span>
               <span className="block text-[13px] text-fog-400">{PRESETS[l].hint}</span>
@@ -47,7 +47,7 @@ function Result({ result: r, original, name, page, onApplied }: {
 }) {
   const saved = 1 - r.after / r.before;
   return (
-    <div className="rise space-y-4 border-t border-white/6 pt-4" data-testid="compress-result">
+    <div className="rise space-y-4 border-t border-line/6 pt-4" data-testid="compress-result">
       <div>
         <p className="text-2xl font-semibold tabular-nums tracking-tight">{formatBytes(r.after)}</p>
         <p className="text-[13px] text-fog-400">
@@ -63,7 +63,7 @@ function Result({ result: r, original, name, page, onApplied }: {
           {SIZE_LIMITS.map((limit) => {
             const ok = r.after <= limit;
             return (
-              <li key={limit} className={cx('inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold tabular-nums', ok ? 'bg-ok/15 text-ok' : 'text-ink-500 line-through ring-1 ring-inset ring-white/6')}>
+              <li key={limit} className={cx('inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold tabular-nums', ok ? 'bg-ok/15 text-ok' : 'text-ink-500 line-through ring-1 ring-inset ring-line/6')}>
                 {ok && <Check size={12} strokeWidth={3} aria-hidden />}{limit < 1e6 ? `${limit / 1e3} KB` : `${limit / 1e6} MB`}
                 <span className="sr-only">{ok ? 'fits' : 'too big'}</span>
               </li>

@@ -1,0 +1,160 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
+import { useDoc } from '../../store/documentStore';
+import { uiStore, useUi } from '../../store/uiStore';
+import { displaySize, pageRotation } from '../../core/coordinates';
+import { attachGestures } from '../../core/touchGestures';
+import { PdfPageCanvas } from './PdfPageCanvas';
+import { nearPages, pagePool, isOnScreen } from './viewport';
+import { useIsDesktop, useProfile } from '../hooks';
+import { IconButton } from '../ui';
+
+const GAP = 16;
+export const MIN_ZOOM = 0.5;
+export const MAX_ZOOM = 5;
+const DOUBLE_TAP_ZOOM = 2.5;
+const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+
+export function PdfViewport() {
+  const pages = useDoc((s) => s.content?.pages);
+  const zoom = useUi((s) => s.zoom);
+  const scrollTo = useUi((s) => s.scrollTo);
+  const { tier } = useProfile();
+  const desktop = useIsDesktop();
+  const scroller = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [observer, setObserver] = useState<IntersectionObserver | null>(null);
+  const callbacks = useRef(new Map<Element, (near: boolean) => void>());
+
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    setWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+
+  // One observer for all pages. Its margin decides how far ahead pages are drawn.
+  useEffect(() => {
+    const io = new IntersectionObserver(
+      (entries) => entries.forEach((e) => callbacks.current.get(e.target)?.(e.isIntersecting)),
+      { root: scroller.current, rootMargin: tier === 'eco' ? '200px 0px' : '600px 0px', threshold: 0.01 },
+    );
+    setObserver(io);
+    return () => io.disconnect();
+  }, [tier]);
+  useEffect(() => () => pagePool.clear(), []);
+
+  const observe = useCallback((el: Element, cb: (near: boolean) => void) => {
+    callbacks.current.set(el, cb);
+    observer?.observe(el);
+    return () => {
+      callbacks.current.delete(el);
+      observer?.unobserve(el);
+    };
+  }, [observer]);
+
+  const sizes = useMemo(() => (pages ?? []).map((p) => displaySize(p.view, pageRotation(p))), [pages]);
+  const widest = Math.max(1, ...sizes.map((s) => s.w));
+  const pad = desktop ? 48 : 12;
+  const fit = Math.min(Math.max(80, width - pad * 2) / widest, desktop ? 1.5 : 3);
+  const scale = fit * zoom;
+
+  /** Zooms while keeping the point under the fingers (or the view centre) still. */
+  const zoomAt = useCallback((next: number, cx?: number, cy?: number) => {
+    const el = scroller.current;
+    if (!el) return;
+    const old = uiStore.get().zoom;
+    const z = clampZoom(next);
+    if (z === old) return;
+    const box = el.getBoundingClientRect();
+    const x = (cx ?? box.left + box.width / 2) - box.left;
+    const y = (cy ?? box.top + box.height / 2) - box.top;
+    const k = z / old;
+    const target = { left: (el.scrollLeft + x) * k - x, top: (el.scrollTop + y) * k - y };
+    uiStore.set({ zoom: z });
+    requestAnimationFrame(() => el.scrollTo(target));
+  }, []);
+
+  useEffect(() => {
+    const el = scroller.current;
+    const content = inner.current;
+    if (!el || !content) return;
+    return attachGestures(el, {
+      onPinch(s, cx, cy) {
+        const box = content.getBoundingClientRect();
+        if (!content.style.transform) content.style.transformOrigin = `${cx - box.left}px ${cy - box.top}px`;
+        content.style.transform = `scale(${s})`;
+      },
+      onPinchEnd(s, cx, cy) {
+        content.style.transform = '';
+        zoomAt(uiStore.get().zoom * s, cx, cy);
+      },
+      onDoubleTap(x, y, target) {
+        // While a tool is active, taps belong to it. In a form field they place the cursor.
+        if (uiStore.get().tool !== 'view' || target.closest('input,select,textarea,button')) return false;
+        zoomAt(uiStore.get().zoom > 1.05 ? 1 : DOUBLE_TAP_ZOOM, x, y);
+        return true;
+      },
+    });
+  }, [zoomAt]);
+
+  // Track the current page, and redraw visible pages that were evicted inside the margin.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const onScroll = () => {
+      const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
+      const nodes = [...el.querySelectorAll<HTMLElement>('[data-page-index]')];
+      const hit = nodes.findIndex((n) => n.getBoundingClientRect().bottom + GAP / 2 >= middle);
+      const index = hit < 0 ? nodes.length - 1 : hit;
+      if (index >= 0 && index !== uiStore.get().currentPage) uiStore.set({ currentPage: index });
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        for (const p of nearPages.values()) if (isOnScreen(p.host)) p.ensure();
+      }, 90);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!scrollTo || width === 0) return;
+    scroller.current?.querySelector(`[data-page-index="${scrollTo.page}"]`)?.scrollIntoView({ block: 'start' });
+  }, [scrollTo, width]);
+
+  return (
+    <div className="relative min-h-0 min-w-0 flex-1">
+      <div
+        ref={scroller}
+        data-testid="viewport"
+        tabIndex={0}
+        aria-label="Document pages"
+        className="desk thin-scroll absolute inset-0 overflow-auto overscroll-contain outline-none"
+      >
+        <div
+          ref={inner}
+          className="mx-auto flex w-max min-w-full flex-col items-center"
+          style={{ gap: GAP, padding: `${desktop ? 28 : 12}px ${pad}px calc(var(--sheet-pad, 0px) + 96px)` }}
+        >
+          {width > 0 && pages?.map((page, i) => (
+            <PdfPageCanvas key={page.id} page={page} index={i} size={sizes[i]} scale={scale} observe={observe} />
+          ))}
+        </div>
+      </div>
+      <div role="group" aria-label="Zoom" className="floating absolute bottom-[calc(var(--sheet-pad,0px)+14px)] right-3 z-10 flex items-center rounded-xl shadow-float ring-1 ring-line/8 md:right-4">
+        <IconButton icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
+        <button type="button" className="w-14 text-center text-[13px] font-semibold tabular-nums text-fog-200" title="Fit width" onClick={() => zoomAt(1)}>
+          {Math.round(zoom * 100)}%
+        </button>
+        <IconButton icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />
+      </div>
+    </div>
+  );
+}

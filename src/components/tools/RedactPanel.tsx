@@ -4,8 +4,8 @@ import { addObjects, removeObjects, requireContent, useDoc } from '../../store/d
 import { attempt, redactDocument } from '../../store/session';
 import { toast } from '../../store/uiStore';
 import { getGlyphs, getTextLines } from '../../core/pdfLoader';
-import { findMatches, literalPattern, makeMark, PATTERNS, type PatternKey } from '../../engines/redactionMarks';
-import type { AuditReport } from '../../engines/redactionEngine';
+import { findMatches, literalPattern, makeMark, PATTERNS, type PatternKey } from '../../core/redactionMarks';
+import type { AuditReport } from '../../core/redactionEngine';
 import { runJob } from '../../workers/jobQueue';
 import { useProfile } from '../hooks';
 import { Button, Hint, inputClass, Slider } from '../ui';
@@ -48,7 +48,7 @@ export default function RedactPanel() {
         ))}
       </div>
       {marks.length > 0 && (
-        <div className="space-y-4 border-t border-white/6 pt-4">
+        <div className="space-y-4 border-t border-line/6 pt-4">
           <p className="text-sm font-semibold">{marks.length} mark{marks.length === 1 ? '' : 's'} on {pages} page{pages === 1 ? '' : 's'}</p>
           <Slider label="Sharpness of redacted pages" min={100} max={300} step={10} value={dpi} format={(v) => `${v} DPI`} onChange={setDpi} />
           {confirm ? (
@@ -84,7 +84,7 @@ function Report({ report, onMark }: { report: AuditReport; onMark(term: string):
         ))}
       </ul>
       {report.elsewhere.length > 0 && (
-        <div className="mt-3 border-t border-white/10 pt-3 text-[13px]">
+        <div className="mt-3 border-t border-line/10 pt-3 text-[13px]">
           <p className="font-medium text-fog-100">The same text is still readable elsewhere</p>
           {report.elsewhere.slice(0, 5).map((e) => (
             <p key={e.term} className="mt-1 flex items-center justify-between gap-2 text-fog-300">

@@ -1,13 +1,22 @@
-export interface PinchHandlers {
+export interface GestureHandlers {
   /** Live preview while fingers move. `scale` is relative to the gesture start. */
   onPinch(scale: number, centerX: number, centerY: number): void;
   onPinchEnd(scale: number, centerX: number, centerY: number): void;
+  /** Two quick taps in one spot. Return true when it was used, to keep the browser from acting on it. */
+  onDoubleTap(x: number, y: number, target: Element): boolean;
 }
 
-/** Two-finger pinch and ctrl+wheel zoom. One-finger scrolling stays native. */
-export function attachPinch(el: HTMLElement, h: PinchHandlers): () => void {
+const TAP_MS = 250;
+const TAP_SLOP = 10;
+const DOUBLE_MS = 300;
+const DOUBLE_SLOP = 30;
+
+/** Two-finger pinch, ctrl+wheel and double tap. One finger scrolls natively, or draws where a tool asks for it. */
+export function attachGestures(el: HTMLElement, h: GestureHandlers): () => void {
   let startDist = 0;
   let last = { scale: 1, x: 0, y: 0 };
+  let finger: { x: number; y: number; t: number } | null = null;
+  let lastTap: { x: number; y: number; t: number } | null = null;
 
   const measure = (t: TouchList) => {
     const dx = t[0].clientX - t[1].clientX;
@@ -19,6 +28,7 @@ export function attachPinch(el: HTMLElement, h: PinchHandlers): () => void {
     };
   };
   const start = (e: TouchEvent) => {
+    finger = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: e.timeStamp } : null;
     if (e.touches.length !== 2) return;
     e.preventDefault();
     const m = measure(e.touches);
@@ -32,7 +42,18 @@ export function attachPinch(el: HTMLElement, h: PinchHandlers): () => void {
     last = { scale: m.dist / startDist, x: m.x, y: m.y };
     h.onPinch(last.scale, last.x, last.y);
   };
+  const tapped = (e: TouchEvent) => {
+    const from = finger;
+    finger = null;
+    const p = e.changedTouches[0];
+    if (!from || !p || e.timeStamp - from.t > TAP_MS || Math.hypot(p.clientX - from.x, p.clientY - from.y) > TAP_SLOP) return;
+    const now = { x: p.clientX, y: p.clientY, t: e.timeStamp };
+    const double = lastTap && now.t - lastTap.t < DOUBLE_MS && Math.hypot(now.x - lastTap.x, now.y - lastTap.y) < DOUBLE_SLOP;
+    lastTap = double ? null : now;
+    if (double && h.onDoubleTap(now.x, now.y, e.target as Element)) e.preventDefault();
+  };
   const end = (e: TouchEvent) => {
+    if (e.type === 'touchend') tapped(e);
     if (startDist === 0 || e.touches.length >= 2) return;
     startDist = 0;
     h.onPinchEnd(last.scale, last.x, last.y);

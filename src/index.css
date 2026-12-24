@@ -1,0 +1,201 @@
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'Redline Sans';
+  src: url('/pdfjs/standard_fonts/LiberationSans-Regular.ttf');
+  font-display: swap;
+}
+
+@theme {
+  /* Same width as useIsDesktop(). */
+  --breakpoint-md: 900px;
+  --color-ink-950: #0b0f17;
+  --color-ink-900: #101623;
+  --color-ink-850: #151c2b;
+  --color-ink-800: #1b2436;
+  --color-ink-700: #28334a;
+  --color-ink-600: #3a4863;
+  --color-ink-500: #5b6b88;
+  /* Active surfaces: selected tabs and tools. */
+  --color-raised: #28334a;
+  /* Hairlines and hover washes, always used with an opacity. */
+  --color-line: #ffffff;
+  --color-desk: #0d121c;
+  --color-fog-50: #ffffff;
+  --color-fog-100: #edf1f7;
+  --color-fog-200: #ccd5e3;
+  --color-fog-300: #a6b3c8;
+  --color-fog-400: #8b9ab3;
+  --color-red-line: #e5283c;
+  --color-red-deep: #cf1f33;
+  --color-red-soft: #ff7683;
+  --color-paper: #fbfaf7;
+  --color-ok: #4cc38a;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Noto Sans Devanagari', sans-serif;
+  --shadow-page: 0 1px 2px rgb(0 0 0 / 0.5), 0 12px 32px -12px rgb(0 0 0 / 0.65);
+  --shadow-float: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 16px 40px -12px rgb(0 0 0 / 0.7);
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Light theme: the same names, other values. Pages stay paper white in both. */
+[data-theme='light'] {
+  color-scheme: light;
+  --color-ink-950: #e8ecf3;
+  --color-ink-900: #ffffff;
+  --color-ink-850: #f8fafc;
+  --color-ink-800: #edf0f6;
+  --color-ink-700: #dbe1ec;
+  --color-ink-600: #b4bfd0;
+  --color-ink-500: #657189;
+  --color-raised: #ffffff;
+  --color-line: #1b2a4a;
+  --color-desk: #dfe4ec;
+  --color-fog-50: #0b1020;
+  --color-fog-100: #141c2c;
+  --color-fog-200: #2b3649;
+  --color-fog-300: #465269;
+  --color-fog-400: #566279;
+  --color-red-soft: #bd1a2d;
+  --color-ok: #13754a;
+  --shadow-page: 0 1px 2px rgb(20 28 44 / 0.18), 0 12px 28px -14px rgb(20 28 44 / 0.35);
+  --shadow-float: 0 14px 36px -12px rgb(20 28 44 / 0.35);
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    @apply bg-ink-950 text-fog-100 font-sans antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:not(:disabled),
+  [role='button'],
+  label:has(input[type='checkbox']) {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-red-soft);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: rgb(229 40 60 / 0.4);
+  }
+  input[type='range'] {
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type='range']::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--color-red-line) var(--filled, 50%), var(--color-ink-700) var(--filled, 50%));
+  }
+  input[type='range']::-moz-range-track {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-ink-700);
+  }
+  input[type='range']::-moz-range-progress {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-red-line);
+  }
+  input[type='range']::-webkit-slider-thumb {
+    appearance: none;
+    margin-top: -8px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 3px solid var(--color-ink-900);
+    background: var(--color-fog-100);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-line) 25%, transparent);
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 3px solid var(--color-ink-900);
+    background: var(--color-fog-100);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-line) 25%, transparent);
+  }
+}
+
+/* Drawing surfaces: a finger drag must never open the system copy menu. */
+.no-callout {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-ink-600) transparent;
+}
+
+/* Long page lists: rows outside the view cost no layout or paint. */
+.offscreen-skip {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+/* The desk behind the pages: a faint dot grid, dropped on weak GPUs. */
+.desk {
+  background-color: var(--color-desk);
+}
+[data-hardware-tier='standard'] .desk {
+  background-image: radial-gradient(color-mix(in srgb, var(--color-line) 5%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.floating {
+  background: var(--color-ink-850);
+}
+[data-hardware-tier='standard'] .floating {
+  background: color-mix(in srgb, var(--color-ink-850) 86%, transparent);
+  backdrop-filter: blur(14px);
+}
+[data-hardware-tier='eco'] * {
+  backdrop-filter: none !important;
+}
+[data-hardware-tier='eco'] .shadow-page,
+[data-hardware-tier='eco'] .shadow-float {
+  --tw-shadow: 0 0 0 1px color-mix(in srgb, var(--color-line) 12%, transparent);
+}
+
+.page-skeleton {
+  background: var(--color-paper) linear-gradient(#e6e3da, #e6e3da) 10% 9% / 38% 1.6% no-repeat;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes strike {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+.rise {
+  animation: rise 0.35s var(--ease-out-soft) backwards;
+}
+.strike {
+  stroke-dasharray: 1;
+  animation: strike 0.7s var(--ease-out-soft) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

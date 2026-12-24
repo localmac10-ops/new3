@@ -14,9 +14,14 @@ export interface SharedFile {
 }
 
 export interface SavedSession {
+  id: string;
   name: string;
   content: DocContent;
   savedAt: number;
+  /** Has edits that were never exported. */
+  dirty: boolean;
+  /** Still true at the next start when the tab was closed or killed with the document open. */
+  open: boolean;
 }
 
 export interface SavedSignature {
@@ -81,7 +86,7 @@ async function opfsDir(): Promise<FileSystemDirectoryHandle | null> {
 export class QuotaError extends Error {
   constructor(needed: number, free: number) {
     super(
-      `Not enough device storage: needs ${Math.ceil(needed / 1e6)} MB, ${Math.floor(free / 1e6)} MB free. ` +
+      `Not enough device storage: needs ${Math.ceil((needed * 2) / 1e6)} MB to work safely, ${Math.floor(free / 1e6)} MB free. ` +
         'Clear saved data in Settings or free up space.',
     );
     this.name = 'QuotaError';
@@ -93,9 +98,10 @@ export async function getStorageEstimate(): Promise<{ usage: number; quota: numb
   return e && e.quota ? { usage: e.usage ?? 0, quota: e.quota } : null;
 }
 
+/** Every tool writes its result next to the original, so there must be room for the file twice. */
 async function guardQuota(bytes: number): Promise<void> {
   const e = await getStorageEstimate();
-  if (e && e.quota - e.usage < bytes * 1.1) throw new QuotaError(bytes, e.quota - e.usage);
+  if (e && e.quota - e.usage < bytes * 2) throw new QuotaError(bytes, e.quota - e.usage);
 }
 
 export async function putBlob(key: string, data: Uint8Array | Blob): Promise<void> {
@@ -161,33 +167,60 @@ async function listBlobKeys(): Promise<string[]> {
 }
 
 /** Deletes every stored PDF except the listed ones. */
-export async function pruneBlobs(keep: Iterable<string>): Promise<void> {
+async function pruneBlobs(keep: Iterable<string>): Promise<void> {
   const wanted = new Set(keep);
   for (const key of await listBlobKeys()) if (!wanted.has(key)) await deleteBlob(key);
 }
 
-/* ---------- Crash recovery ---------- */
+/* ---------- Drafts and crash recovery ---------- */
+
+const DRAFT_LIMIT = 10;
 
 export function saveSession(session: SavedSession): Promise<unknown> {
-  return idb('session', 'readwrite', (s) => s.put(session, 'current'));
+  return idb('session', 'readwrite', (s) => s.put(session, session.id));
 }
 
-export async function loadSession(): Promise<SavedSession | null> {
-  const s = (await idb('session', 'readonly', (st) => st.get('current')).catch(() => undefined)) as
-    | SavedSession
-    | undefined;
-  if (!s) return null;
-  try {
-    // A session is only recoverable when every PDF it points to still exists.
-    for (const src of Object.values(s.content.sources)) await getBlob(src.blobKey);
-    return s;
-  } catch {
-    return null;
+async function allSessions(): Promise<SavedSession[]> {
+  const db = await openDb();
+  const found = await new Promise<SavedSession[]>((resolve, reject) => {
+    const out: SavedSession[] = [];
+    const req = db.transaction('session', 'readonly').objectStore('session').openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return resolve(out);
+      // Records from before drafts existed have no id and no flags.
+      out.push({ dirty: true, open: true, ...(cursor.value as Partial<SavedSession> & Pick<SavedSession, 'name' | 'content' | 'savedAt'>), id: String(cursor.key) });
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+  return found.sort((x, y) => y.savedAt - x.savedAt);
+}
+
+const blobKeysOf = (s: SavedSession) => Object.values(s.content.sources).map((src) => src.blobKey);
+
+/** Saved documents, newest first. One is only listed when every PDF it points to still exists. */
+export async function listDrafts(): Promise<SavedSession[]> {
+  const sessions = await allSessions().catch(() => []);
+  const ok = await Promise.all(sessions.map((s) => Promise.all(blobKeysOf(s).map(getBlob)).then(() => true, () => false)));
+  return sessions.filter((_, i) => ok[i]);
+}
+
+export async function deleteDraft(id: string): Promise<void> {
+  await idb('session', 'readwrite', (s) => s.delete(id)).catch(() => undefined);
+}
+
+/** Drops drafts beyond the limit and every stored PDF that neither a draft nor `keep` needs. */
+export async function pruneStorage(keep: Iterable<string>): Promise<void> {
+  // Without a readable list, deleting anything could destroy a draft.
+  const sessions = await allSessions().catch(() => null);
+  if (!sessions) {
+    const wanted = new Set(keep);
+    for (const key of memory.keys()) if (!wanted.has(key)) memory.delete(key);
+    return;
   }
-}
-
-export async function clearSession(): Promise<void> {
-  await idb('session', 'readwrite', (s) => s.delete('current')).catch(() => undefined);
+  for (const s of sessions.slice(DRAFT_LIMIT)) await deleteDraft(s.id);
+  await pruneBlobs([...keep, ...sessions.slice(0, DRAFT_LIMIT).flatMap(blobKeysOf)]);
 }
 
 /* ---------- Share target inbox ---------- */

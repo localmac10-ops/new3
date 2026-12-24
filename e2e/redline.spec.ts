@@ -600,10 +600,28 @@ test('OCR makes a Hindi and English scan searchable, offline after the first use
   await page.getByRole('button', { name: 'Recognise text' }).click();
   await expect(page.getByRole('alert')).toContainText('outside pages 1-1');
   await page.getByLabel('Pages to read, out of 1').fill('1');
+  // Cancelling in the middle of a page stops the engine, and the next run starts a new one.
+  // A page can be read faster than a test polls, so the page itself notes the progress and presses Cancel.
+  const progress = await page.evaluateHandle(() => {
+    const seen: number[] = [];
+    new MutationObserver(() => {
+      const job = document.querySelector('[data-testid="job"]');
+      const percent = job?.textContent?.match(/Page 1, (\d+)% read/)?.[1];
+      if (!percent || seen.at(-1) === Number(percent)) return;
+      seen.push(Number(percent));
+      if (seen.length === 1) job?.querySelector('button')?.click();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    return seen;
+  });
+  await page.getByRole('button', { name: 'Recognise text' }).click();
+  await expect(page.getByText('Cancelled.')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('textbox', { name: 'Recognised text' })).toHaveCount(0);
+  expect(await progress.jsonValue()).toHaveLength(1);
   await page.getByRole('button', { name: 'Recognise text' }).click();
   const text = page.getByRole('textbox', { name: 'Recognised text' });
   await expect(text).toHaveValue(/Electricity bill/, { timeout: 90_000 });
   await expect(text).toHaveValue(/48213/);
+  expect((await progress.jsonValue()).at(-1)).toBeGreaterThan(50);
   await expect(languages).toHaveText([/Hindi: stored/, /English: stored/]);
   await expect(text).toHaveValue(/भारत सरकार/);
   const out = await readPdf(await savePdf(page));

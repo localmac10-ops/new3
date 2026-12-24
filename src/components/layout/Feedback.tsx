@@ -27,15 +27,13 @@ export function JobOverlay() {
           </div>
           <p className="mt-1 min-h-5 truncate text-[13px] text-fog-400">{job.detail}</p>
           {job.total > 1 ? (
-            <>
-              <div role="progressbar" aria-valuemin={0} aria-valuemax={job.total} aria-valuenow={job.done} aria-label={job.title} className="mt-3 h-1.5 overflow-hidden rounded-full bg-ink-700">
-                <div className="h-full rounded-full bg-red-line transition-[width] duration-200" style={{ width: `${(job.done / job.total) * 100}%` }} />
-              </div>
-              <Button className="mt-4" wide onClick={cancelJob}>Cancel</Button>
-            </>
+            <div role="progressbar" aria-valuemin={0} aria-valuemax={job.total} aria-valuenow={job.done} aria-label={job.title} className="mt-3 h-1.5 overflow-hidden rounded-full bg-ink-700">
+              <div className="h-full rounded-full bg-red-line transition-[width] duration-200" style={{ width: `${(job.done / job.total) * 100}%` }} />
+            </div>
           ) : (
             <span aria-hidden className="mt-3 block h-1.5 w-1.5 animate-ping rounded-full bg-red-line" />
           )}
+          {job.total > 0 && <Button className="mt-4" wide onClick={cancelJob}>Cancel</Button>}
         </div>
       )}
     </div>

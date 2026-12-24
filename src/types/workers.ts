@@ -1,50 +1,67 @@
-import type { OcrLanguage, ScanFilter } from './pdf';
-
-/** `original` never reaches the worker. */
-export type AppliedFilter = Exclude<ScanFilter, 'original'>;
-
-export type ImagePrepOp =
-  | { op: 'ocr' }
-  | { op: 'scan'; filter: AppliedFilter }
-  | { op: 'signature' };
-
-export type ImagePrepRequest = ImagePrepOp & {
-  id: number;
-  width: number;
-  height: number;
-  /** RGBA pixels, transferred. */
-  buffer: ArrayBuffer;
-};
+// src/types/workers.ts
+export type ImagePrepRequest =
+  | {
+      id: string;
+      op: 'OCR_PREPROCESS';
+      width: number;
+      height: number;
+      rgbaBuffer: ArrayBuffer;
+      applyOtsu: boolean;
+      applyDeskew: boolean;
+    }
+  | {
+      id: string;
+      op: 'SCAN_FILTER';
+      width: number;
+      height: number;
+      rgbaBuffer: ArrayBuffer;
+      filter: 'original' | 'magic' | 'bw';
+    };
 
 export type ImagePrepResponse =
   | {
-      id: number;
+      id: string;
       ok: true;
       width: number;
       height: number;
-      /** `ocr`: one gray byte per pixel. Others: RGBA. */
-      buffer: ArrayBuffer;
-      /** `ocr`: skew removed from the image, in degrees. */
-      angle: number;
+      rgbaBuffer: ArrayBuffer;
+      skewAngleDeg?: number;
+      otsuThreshold?: number;
     }
-  | { id: number; ok: false; error: string };
+  | { id: string; ok: false; error: string };
+
+export type OcrWorkerRequest =
+  | { id: string; op: 'INIT'; lang: 'eng' | 'hin' | 'eng+hin'; langBuffers: Record<string, ArrayBuffer> }
+  | { id: string; op: 'RECOGNIZE_PAGE'; pageNumber: number; pngBuffer: ArrayBuffer }
+  | { id: string; op: 'TERMINATE' };
+
+export type OcrWorkerResponse =
+  | { id: string; op: 'READY' }
+  | { id: string; op: 'PROGRESS'; pageNumber: number; percent: number; status: string }
+  | {
+      id: string;
+      op: 'PAGE_RESULT';
+      pageNumber: number;
+      fullText: string;
+      confidence: number;
+      words: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>;
+    }
+  | { id: string; op: 'ERROR'; error: string };
+
+/* ---------- Additions: what this app needs beyond the contract above ---------- */
+
+/** Cuts a photographed signature out of its paper. Answered with the cropped size. */
+export type SignatureCutoutRequest = Pick<Extract<ImagePrepRequest, { op: 'SCAN_FILTER' }>, 'id' | 'width' | 'height' | 'rgbaBuffer'> & { op: 'SIGNATURE_CUTOUT' };
 
 /** One language model. */
-export type OcrLang = Exclude<OcrLanguage, 'eng+hin'>;
+export type OcrLang = 'eng' | 'hin';
 
-/** One recognised word. Points are in the pixels of the image that was passed in, before deskew. */
-export interface OcrWord {
-  text: string;
-  /** Baseline start and end. */
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-  height: number;
-  confidence: number;
-}
-export interface OcrPageResult {
-  lines: OcrWord[][];
-  text: string;
-  confidence: number;
-}
+type PageResult = Extract<OcrWorkerResponse, { op: 'PAGE_RESULT' }>;
+/** A word box alone hides the baseline, which the searchable text layer has to sit on. */
+export type OcrWord = PageResult['words'][number] & {
+  /** Words of one text line share a number. */
+  line: number;
+  baselineY: number;
+  lineHeight: number;
+};
+export type OcrPageResult = Omit<PageResult, 'words'> & { words: OcrWord[] };

@@ -2,10 +2,8 @@ import type { PageDescriptor, SavedSignature, SignaturePlacement } from '../type
 import { clampRect, pageRotation, type Point } from './coordinates';
 import { SIGNATURE_VIEW } from './docContent';
 import { newId } from '../store/documentStore';
-import { canvasToBlob } from './pdfLoader';
-import { disposeCanvas } from './canvasPool';
 import { clampCanvasSize } from './deviceTier';
-import { runImagePrep, takePixels } from '../workers/imagePrep';
+import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
 
 export interface InkPoint extends Point {
   t: number;
@@ -83,13 +81,8 @@ export async function photoSignature(file: Blob, name: string): Promise<SavedSig
   canvas.height = size.h;
   canvas.getContext('2d')?.drawImage(bmp, 0, 0, size.w, size.h);
   bmp.close();
-  const r = await runImagePrep(takePixels(canvas), { op: 'signature' });
-  const out = document.createElement('canvas');
-  out.width = r.width;
-  out.height = r.height;
-  out.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(r.buffer), r.width, r.height), 0, 0);
-  const blob = await canvasToBlob(out, 'image/png');
-  disposeCanvas(out);
+  const r = await runImagePrep(takePixels(canvas), { op: 'SIGNATURE_CUTOUT' });
+  const blob = await encodeResult(r, 'image/png');
   const pngDataUrl = await new Promise<string>((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => resolve(fr.result as string);

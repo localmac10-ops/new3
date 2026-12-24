@@ -1,5 +1,6 @@
 /** Checks that Redline works without a connection, by doing the work instead of guessing. */
 import type { OcrLang } from '../types/workers';
+import { startOcr, stopOcr } from '../workers/ocr';
 import { deleteBlob, getBytes, getModel, listModels, putBlob } from './storage';
 
 export interface SelfCheck {
@@ -44,9 +45,8 @@ export async function ocrPackReady(): Promise<boolean> {
 
 /** Starts the engine once, which pulls exactly the files this CPU needs through the service worker. */
 export async function downloadOcrPack(step: (text: string) => void): Promise<void> {
-  const { startOcr, stopOcr } = await import('../workers/ocr.worker');
   await startOcr('eng+hin', step);
-  await stopOcr();
+  stopOcr();
   for (const f of FONTS) await getModel(f);
 }
 

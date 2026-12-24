@@ -5,7 +5,7 @@ import { disposeCanvas } from './canvasPool';
 import type { CropBox } from './imageOps';
 import { canvasToBlob } from './pdfLoader';
 import { savePdf } from './pdfOps';
-import { runImagePrep, takePixels } from '../workers/imagePrep';
+import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
 import type { JobContext } from '../workers/jobQueue';
 
 export type PaperSize = 'a4' | 'letter' | 'fit';
@@ -97,12 +97,7 @@ export async function renderScan(original: Blob, { filter, turn, crop }: ScanEdi
   }
   bmp.close();
   if (filter === 'original') return encodeAndFree(canvas, 0.92);
-  const r = await runImagePrep(takePixels(canvas), { op: 'scan', filter });
-  const out = document.createElement('canvas');
-  out.width = r.width;
-  out.height = r.height;
-  out.getContext('2d')?.putImageData(new ImageData(new Uint8ClampedArray(r.buffer), r.width, r.height), 0, 0);
-  return encodeAndFree(out, 0.85);
+  return encodeResult(await runImagePrep(takePixels(canvas), { op: 'SCAN_FILTER', filter }), 'image/jpeg', 0.85);
 }
 
 /** One image per page. A4 and Letter turn sideways for wide images. */

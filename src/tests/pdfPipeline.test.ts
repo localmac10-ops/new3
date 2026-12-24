@@ -160,9 +160,9 @@ describe('OCR text layer', () => {
     const line = ['Customer', 'number', '48213', 'paid'].map((text, i) => {
       const [x0, x1, wobble] = [x, x + text.length * 18, i % 2];
       x = x1 + 14;
-      return { text, x0, y0: 280 + x0 * slope + wobble, x1, y1: 281 + x1 * slope - wobble, height: 40, confidence: 90 };
+      return { text, x0, y0: 280 + x0 * slope + wobble, x1, y1: 281 + x1 * slope - wobble, height: 40 };
     });
-    addTextLayer(page, addInvisibleFont(doc), pageRef(), { lines: [line], text: '', confidence: 90 }, 2);
+    addTextLayer(page, addInvisibleFont(doc), pageRef(), [line], 2);
     const { openWithPdfjs, closePdfjs, glyphsOfPdfPage, linesOfPdfPage } = await import('../core/pdfLoader');
     const pdf = await openWithPdfjs(await doc.save());
     const pdfPage = await pdf.getPage(1);
@@ -181,9 +181,9 @@ describe('OCR text layer', () => {
     const doc = await PDFDocument.create();
     const page = doc.addPage([600, 800]);
     const font: PDFRef = addInvisibleFont(doc);
-    const word = (text: string, x0: number, x1: number, y: number) => ({ text, x0, y0: y, x1, y1: y, height: 30, confidence: 90 });
+    const word = (text: string, x0: number, x1: number, y: number) => ({ text, x0, y0: y, x1, y1: y, height: 30 });
     const lines = [[word('किताब', 100, 200, 200), word('की', 220, 260, 200), word('क़ीमत', 280, 380, 200)], [word('Total', 100, 190, 300), word('₹500', 210, 300, 300)]];
-    addTextLayer(page, font, pageRef(), { lines, text: '', confidence: 90 }, 2);
+    addTextLayer(page, font, pageRef(), lines, 2);
     const { openWithPdfjs, closePdfjs } = await import('../core/pdfLoader');
     const pdf = await openWithPdfjs(await doc.save());
     const items = (await (await pdf.getPage(1)).getTextContent()).items.filter((i) => 'str' in i);

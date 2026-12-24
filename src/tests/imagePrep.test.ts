@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
 import { applyScanFilter, binarize, estimateSkew, extractSignature, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew, dragCorner, FULL_CROP, turnCrop } from '../core/imageOps';
 
 const W = 400;
@@ -39,7 +40,7 @@ describe('image preparation', () => {
 
   it('straightens a tilted page and maps points back onto the original', () => {
     const tilted = rotateGray(page(), W, H, 3);
-    const { gray, angle } = prepareForOcr(rgba(tilted), W, H);
+    const { gray, skewAngleDeg: angle } = prepareForOcr(rgba(tilted), W, H, { applyOtsu: true, applyDeskew: true });
     expect(Math.abs(angle)).toBeGreaterThan(2.4);
     expect(Math.abs(estimateSkew(gray, W, H, 130))).toBeLessThan(0.6);
     const c = undoDeskew(W / 2, H / 2, W, H, angle);
@@ -54,6 +55,11 @@ describe('image preparation', () => {
 });
 
 describe('scan filters', () => {
+  it('leaves the original untouched', () => {
+    const px = rgba(page());
+    expect(applyScanFilter(px.slice(), W, H, 'original')).toEqual(px);
+  });
+
   it('black and white survives a shadow across the page', () => {
     const g = page(60, 210);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g[y * W + x] = g[y * W + x] * (1 - (0.55 * x) / W);
@@ -109,5 +115,47 @@ describe('scan crop', () => {
     expect([once.x, once.y, once.w, once.h].map((v) => Math.round(v * 100))).toEqual([50, 10, 30, 50]);
     const back = turnCrop(turnCrop(turnCrop(once)));
     for (const k of ['x', 'y', 'w', 'h'] as const) expect(back[k]).toBeCloseTo(cut[k]);
+  });
+});
+
+describe('image worker messages', () => {
+  const ask = async (req: ImagePrepRequest | SignatureCutoutRequest) => {
+    const scope = { postMessage: vi.fn(), onmessage: (_: { data: typeof req }) => {} };
+    vi.stubGlobal('self', scope);
+    vi.resetModules();
+    await import('../workers/imagePrep.worker');
+    scope.onmessage({ data: req });
+    vi.unstubAllGlobals();
+    expect(scope.postMessage).toHaveBeenCalledTimes(1);
+    const [reply, transfer] = scope.postMessage.mock.calls[0] as [ImagePrepResponse, ArrayBuffer[]];
+    if (reply.ok) expect(transfer).toEqual([reply.rgbaBuffer]); // moved, not copied
+    return reply;
+  };
+  const size = { id: '7', width: W, height: H };
+  const tilted = () => rgba(rotateGray(page(), W, H, 3)).buffer as ArrayBuffer;
+
+  it('prepares a page for OCR and reports what it did', async () => {
+    const r = await ask({ ...size, op: 'OCR_PREPROCESS', rgbaBuffer: tilted(), applyOtsu: true, applyDeskew: true });
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject(size);
+    expect(Math.abs(r.skewAngleDeg ?? 0)).toBeGreaterThan(2.4);
+    expect(r.otsuThreshold).toBeGreaterThan(0);
+    const px = new Uint8ClampedArray(r.rgbaBuffer);
+    expect(px.length).toBe(W * H * 4);
+    expect(new Set(px)).toEqual(new Set([0, 255]));
+    expect(px.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
+  });
+
+  it('does only the steps it was asked for', async () => {
+    const r = await ask({ ...size, op: 'OCR_PREPROCESS', rgbaBuffer: tilted(), applyOtsu: false, applyDeskew: false });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.skewAngleDeg).toBe(0);
+    expect(r.otsuThreshold).toBeUndefined();
+    expect(new Set(new Uint8ClampedArray(r.rgbaBuffer)).size).toBeGreaterThan(2);
+  });
+
+  it('answers a failure with the same id', async () => {
+    const blank = rgba(new Uint8Array(W * H).fill(230)).buffer as ArrayBuffer;
+    expect(await ask({ ...size, op: 'SIGNATURE_CUTOUT', rgbaBuffer: blank })).toEqual({ id: '7', ok: false, error: expect.stringContaining('No ink found') });
   });
 });

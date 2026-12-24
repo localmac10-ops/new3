@@ -52,7 +52,6 @@ export default defineConfig({
           groups: [
             { name: 'pdfjs', test: /node_modules[\\/]pdfjs-dist/ },
             { name: 'pdf-lib', test: /node_modules[\\/](pdf-lib|@pdf-lib|pako|tslib)/ },
-            { name: 'tesseract', test: /node_modules[\\/]tesseract\.js/ },
             { name: 'jszip', test: /node_modules[\\/]jszip/ },
             { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
           ],

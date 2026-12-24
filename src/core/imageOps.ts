@@ -1,5 +1,5 @@
 /* Pure typed-array image math. Runs in imagePrep.worker.ts and in unit tests. */
-import type { AppliedFilter } from '../types/workers';
+import type { ScanFilter } from '../types/pdf';
 
 type Bytes = Uint8Array | Uint8ClampedArray;
 
@@ -9,6 +9,15 @@ export function toGray(rgba: Bytes): Uint8Array {
     out[j] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
   }
   return out;
+}
+
+/** Writes gray values back as opaque RGBA pixels. */
+export function grayToRgba(gray: Uint8Array, rgba: Uint8ClampedArray): Uint8ClampedArray {
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) {
+    rgba[i] = rgba[i + 1] = rgba[i + 2] = gray[j];
+    rgba[i + 3] = 255;
+  }
+  return rgba;
 }
 
 export function histogram(gray: Bytes): Uint32Array {
@@ -148,15 +157,18 @@ export function undoDeskew(x: number, y: number, w: number, h: number, deg: numb
   return { x: dx * cos - dy * sin + w / 2, y: dx * sin + dy * cos + h / 2 };
 }
 
-/** Grayscale, contrast stretch, Otsu, deskew. Only clearly two-tone pages are turned to pure black and white. */
-export function prepareForOcr(rgba: Bytes, w: number, h: number): { gray: Uint8Array; angle: number } {
+/**
+ * Grayscale, contrast stretch, then deskew and Otsu as asked. Even when asked, only clearly two-tone pages are turned
+ * to pure black and white, and only then is `otsuThreshold` set.
+ */
+export function prepareForOcr(rgba: Bytes, w: number, h: number, { applyOtsu, applyDeskew }: { applyOtsu: boolean; applyDeskew: boolean }): { gray: Uint8Array; skewAngleDeg: number; otsuThreshold?: number } {
   let gray = stretchContrast(toGray(rgba));
   const { threshold, separation } = otsu(gray);
-  const angle = estimateSkew(gray, w, h, threshold);
-  if (angle !== 0) gray = rotateGray(gray, w, h, angle);
+  const skewAngleDeg = applyDeskew ? estimateSkew(gray, w, h, threshold) : 0;
+  if (skewAngleDeg !== 0) gray = rotateGray(gray, w, h, skewAngleDeg);
   // Uneven light makes one global threshold destroy text, so those pages stay gray.
-  if (separation > 0.82) binarize(gray, threshold);
-  return { gray, angle };
+  if (!applyOtsu || separation <= 0.82) return { gray, skewAngleDeg };
+  return { gray: binarize(gray, threshold), skewAngleDeg, otsuThreshold: threshold };
 }
 
 /** Bradley adaptive threshold: compares each pixel with the mean of its neighbourhood. */
@@ -184,7 +196,8 @@ function adaptiveBw(gray: Uint8Array, w: number, h: number): Uint8Array {
   return out;
 }
 
-export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: AppliedFilter): Uint8ClampedArray {
+export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: ScanFilter): Uint8ClampedArray {
+  if (filter === 'original') return rgba;
   if (filter === 'magic') {
     // Per-channel stretch: removes the lamp tint and makes the paper white.
     for (let c = 0; c < 3; c++) {
@@ -200,12 +213,7 @@ export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, f
     }
     return rgba;
   }
-  const out = adaptiveBw(toGray(rgba), w, h);
-  for (let i = 0, j = 0; j < out.length; i += 4, j++) {
-    rgba[i] = rgba[i + 1] = rgba[i + 2] = out[j];
-    rgba[i + 3] = 255;
-  }
-  return rgba;
+  return grayToRgba(adaptiveBw(toGray(rgba), w, h), rgba);
 }
 
 /** Turns paper transparent, keeps the ink colour and crops to the signature. Null when no ink is found. */

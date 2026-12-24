@@ -3,10 +3,11 @@ import type { OcrLanguage, PageDescriptor } from '../types/pdf';
 import type { OcrPageResult } from '../types/workers';
 import { apply, displayToPdf, pageRotation } from './coordinates';
 import { getProfile } from './deviceTier';
+import { undoDeskew } from './imageOps';
 import { getPdfPage, getTextLines, renderPage } from './pdfLoader';
 import { loadPdf, savePdf } from './pdfOps';
-import { runImagePrep, takePixels } from '../workers/imagePrep';
-import { recognize, startOcr } from '../workers/ocr.worker';
+import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
+import { recognizePage, startOcr } from '../workers/ocr';
 import type { JobContext } from '../workers/jobQueue';
 
 /** Tesseract's 572-byte "glyphless" font (Apache-2.0): every character maps to one empty glyph. */
@@ -51,13 +52,36 @@ export function addInvisibleFont(doc: PDFDocument): PDFRef {
   }));
 }
 
+/** A recognised word on the page as rendered: its baseline from start to end, in pixels. */
+export interface PlacedWord {
+  text: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  height: number;
+}
+
+/** Groups words into lines and turns their positions back by the skew that was removed before recognition. */
+export function placeWords(words: OcrPageResult['words'], width: number, height: number, skewAngleDeg: number): PlacedWord[][] {
+  const lines = new Map<number, PlacedWord[]>();
+  for (const { text, bbox, line, baselineY, lineHeight } of words) {
+    const bottom = Math.min(bbox.y1, baselineY);
+    const a = undoDeskew(bbox.x0, bottom, width, height, skewAngleDeg);
+    const b = undoDeskew(bbox.x1, bottom, width, height, skewAngleDeg);
+    const placed = { text, x0: a.x, y0: a.y, x1: b.x, y1: b.y, height: lineHeight };
+    lines.set(line, [...(lines.get(line) ?? []), placed]);
+  }
+  return [...lines.values()];
+}
+
 /** Writes recognised words behind the page image. `pxPerPt` is the scale the page was rendered at. */
-export function addTextLayer(page: PDFPage, font: PDFRef, ref: PageDescriptor, result: OcrPageResult, pxPerPt: number): void {
+export function addTextLayer(page: PDFPage, font: PDFRef, ref: PageDescriptor, lines: PlacedWord[][], pxPerPt: number): void {
   const key = page.node.newFontDictionary('OCR', font);
   const toPdf = displayToPdf(ref.view, pageRotation(ref));
   const f = (n: number) => n.toFixed(4);
   const ops: string[] = ['q', 'BT', '3 Tr'];
-  for (const line of result.lines) {
+  for (const line of lines) {
     const last = line[line.length - 1];
     const [dx, dy] = [last.x1 - line[0].x0, last.y1 - line[0].y0];
     const level = Math.abs(dy) < Math.abs(dx) * 0.009; // about half a degree
@@ -107,8 +131,8 @@ export interface OcrOutcome {
 
 /** `pages` and `bytes` must describe the same, already materialised document. */
 export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], targets: number[], opts: OcrOptions, job: JobContext): Promise<OcrOutcome> {
-  await startOcr(opts.language, job.detail);
-  const results = new Map<number, { result: OcrPageResult; scale: number }>();
+  await startOcr(opts.language, job.detail, job.signal);
+  const results = new Map<number, { result: OcrPageResult; lines: PlacedWord[][]; scale: number }>();
   let skipped = 0;
   await job.each(targets, async (index) => {
     const page = pages[index];
@@ -123,20 +147,21 @@ export async function ocrDocument(bytes: Uint8Array, pages: PageDescriptor[], ta
     const { canvas, scale } = await renderPage(await getPdfPage(page), {
       scale: opts.dpi / 72, rotation: pageRotation(page), maxPixels: getProfile().maxCanvasPixels,
     });
-    const prep = await runImagePrep(takePixels(canvas), { op: 'ocr' }, job.signal);
-    const result = await recognize(prep.buffer, prep.width, prep.height, prep.angle, job.signal);
-    results.set(index, { result, scale });
+    const prep = await runImagePrep(takePixels(canvas), { op: 'OCR_PREPROCESS', applyOtsu: true, applyDeskew: true }, job.signal);
+    const png = await (await encodeResult(prep, 'image/png')).arrayBuffer();
+    const result = await recognizePage(index + 1, png, job.signal, (percent) => job.detail(`Page ${index + 1}, ${percent}% read`));
+    results.set(index, { result, lines: placeWords(result.words, prep.width, prep.height, prep.skewAngleDeg ?? 0), scale });
   });
   job.detail('Saving');
   const doc = await loadPdf(bytes);
   if (results.size) {
     const font = addInvisibleFont(doc);
-    for (const [index, { result, scale }] of results) addTextLayer(doc.getPage(index), font, pages[index], result, scale);
+    for (const [index, { lines, scale }] of results) addTextLayer(doc.getPage(index), font, pages[index], lines, scale);
   }
   const all = [...results.values()].map((r) => r.result);
   return {
     bytes: await savePdf(doc),
-    text: all.map((r) => r.text.trim()).join('\n\n'),
+    text: all.map((r) => r.fullText.trim()).join('\n\n'),
     pagesDone: results.size,
     pagesSkipped: skipped,
     confidence: all.length ? all.reduce((s, r) => s + r.confidence, 0) / all.length : 0,

@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { applyScanFilter, binarize, estimateSkew, extractSignature, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew } from '../../src/core/imageOps';
+
+const W = 400;
+const H = 500;
+/** Fake text page: dark dashes in rows on gray paper. */
+function page(ink = 60, paper = 200): Uint8Array {
+  const g = new Uint8Array(W * H).fill(paper);
+  for (let row = 60; row < 440; row += 24) {
+    for (let y = row; y < row + 8; y++) for (let x = 50; x < 350; x++) if (x % 14 < 10) g[y * W + x] = ink;
+  }
+  return g;
+}
+const rgba = (gray: Uint8Array) => Uint8ClampedArray.from({ length: gray.length * 4 }, (_, i) => (i % 4 === 3 ? 255 : gray[i >> 2]));
+
+describe('image preparation', () => {
+  it('converts to gray by brightness', () => {
+    expect([...toGray(new Uint8Array([255, 255, 255, 255, 0, 0, 0, 255, 0, 255, 0, 255]))]).toEqual([255, 0, 149]);
+  });
+
+  it('stretches faint scans to full range and leaves blank pages alone', () => {
+    const g = stretchContrast(page(120, 170));
+    expect([...new Set(g)].sort()).toEqual([0, 255]);
+    expect(new Set(stretchContrast(new Uint8Array(1000).fill(200)))).toEqual(new Set([200]));
+  });
+
+  it('finds the threshold between ink and paper', () => {
+    const { threshold, separation } = otsu(page(60, 200));
+    expect(threshold).toBeGreaterThanOrEqual(60);
+    expect(threshold).toBeLessThan(200);
+    expect(separation).toBeGreaterThan(0.9);
+    expect([...new Set(binarize(page(60, 200), threshold))].sort()).toEqual([0, 255]);
+  });
+
+  it.each([-4, -1.5, 0, 2, 5])('measures a skew of %f degrees', (deg) => {
+    const tilted = rotateGray(page(), W, H, deg);
+    expect(Math.abs(Math.abs(estimateSkew(tilted, W, H, 130)) - Math.abs(deg))).toBeLessThan(0.5);
+  });
+
+  it('straightens a tilted page and maps points back onto the original', () => {
+    const tilted = rotateGray(page(), W, H, 3);
+    const { gray, angle } = prepareForOcr(rgba(tilted), W, H);
+    expect(Math.abs(angle)).toBeGreaterThan(2.4);
+    expect(Math.abs(estimateSkew(gray, W, H, 130))).toBeLessThan(0.6);
+    const c = undoDeskew(W / 2, H / 2, W, H, angle);
+    expect([c.x, c.y]).toEqual([W / 2, H / 2]);
+    // An ink pixel of the straightened page must land on ink in the tilted one.
+    const x = 60;
+    const y = 64;
+    const row = Array.from({ length: 30 }, (_, i) => y + i).find((yy) => gray[yy * W + x] === 0) as number;
+    const p = undoDeskew(x, row + 3, W, H, angle);
+    expect(tilted[Math.round(p.y) * W + Math.round(p.x)]).toBeLessThan(170);
+  });
+});
+
+describe('scan filters', () => {
+  it('black and white survives a shadow across the page', () => {
+    const g = page(60, 210);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) g[y * W + x] = g[y * W + x] * (1 - (0.55 * x) / W);
+    const out = applyScanFilter(rgba(g), W, H, 'bw');
+    const at = (x: number, y: number) => out[(y * W + x) * 4];
+    expect(new Set([out[0], at(200, 250), at(380, 480)])).toEqual(new Set([255]));
+    expect(at(60, 64)).toBe(0);
+    expect(at(340, 64)).toBe(0);
+  });
+
+  it('gray removes colour, colour keeps it', () => {
+    const px = new Uint8ClampedArray(W * H * 4).fill(255);
+    for (let i = 0; i < W * 40 * 4; i += 4) px.set([200, 40, 40], i);
+    const gray = applyScanFilter(px.slice(), W, H, 'gray');
+    expect(gray[0] === gray[1] && gray[1] === gray[2]).toBe(true);
+    const color = applyScanFilter(px.slice(), W, H, 'color');
+    expect(color[0] - color[1]).toBeGreaterThan(80);
+  });
+});
+
+describe('photo signature', () => {
+  it('cuts out the ink with a transparent background', () => {
+    const g = new Uint8Array(W * H).fill(215);
+    for (let i = 0; i < 200; i++) for (let t = 0; t < 5; t++) g[(200 + (i >> 2) + t) * W + 100 + i] = 40;
+    const s = extractSignature(rgba(g), W, H);
+    expect(s).not.toBeNull();
+    if (!s) return;
+    expect(s.w).toBeGreaterThan(190);
+    expect(s.w).toBeLessThan(240);
+    const alpha = (x: number, y: number) => s.rgba[(y * s.w + x) * 4 + 3];
+    expect(alpha(s.w - 1, 0)).toBe(0); // paper above the end of a stroke that runs downhill
+    expect(alpha(2, 2)).toBeGreaterThan(200);
+  });
+  it('says so when there is no ink', () => {
+    expect(extractSignature(rgba(new Uint8Array(W * H).fill(230)), W, H)).toBeNull();
+  });
+});

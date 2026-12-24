@@ -1,0 +1,241 @@
+/* Pure typed-array image math. Runs in imagePrep.worker.ts and in unit tests. */
+import type { ScanFilter } from '../types/workers';
+
+type Bytes = Uint8Array | Uint8ClampedArray;
+
+export function toGray(rgba: Bytes): Uint8Array {
+  const out = new Uint8Array(rgba.length / 4);
+  for (let i = 0, j = 0; j < out.length; i += 4, j++) {
+    out[j] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+  }
+  return out;
+}
+
+export function histogram(gray: Bytes): Uint32Array {
+  const h = new Uint32Array(256);
+  for (let i = 0; i < gray.length; i++) h[gray[i]]++;
+  return h;
+}
+
+/** Stretches the 1st..99th percentile to full range, in place. */
+export function stretchContrast(gray: Uint8Array): Uint8Array {
+  const h = histogram(gray);
+  const cut = gray.length * 0.01;
+  let lo = 0;
+  let hi = 255;
+  for (let n = 0; lo < 255 && (n += h[lo]) <= cut; ) lo++;
+  for (let n = 0; hi > 0 && (n += h[hi]) <= cut; ) hi--;
+  if (hi - lo < 10) return gray; // blank page: stretching would only amplify noise
+  const lut = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) lut[v] = Math.max(0, Math.min(255, Math.round(((v - lo) * 255) / (hi - lo))));
+  for (let i = 0; i < gray.length; i++) gray[i] = lut[gray[i]];
+  return gray;
+}
+
+/** Otsu threshold. `separation` (0..1) says how clearly the page splits into ink and paper. */
+export function otsu(gray: Bytes): { threshold: number; separation: number } {
+  const h = histogram(gray);
+  const total = gray.length;
+  let sum = 0;
+  let sumSq = 0;
+  for (let v = 0; v < 256; v++) {
+    sum += v * h[v];
+    sumSq += v * v * h[v];
+  }
+  let best = -1;
+  let first = 127;
+  let last = 127;
+  let wB = 0;
+  let sumB = 0;
+  for (let v = 0; v < 256; v++) {
+    wB += h[v];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+    sumB += v * h[v];
+    const d = sumB / wB - (sum - sumB) / wF;
+    const between = wB * wF * d * d;
+    if (between > best) {
+      best = between;
+      first = last = v;
+    } else if (between === best) last = v;
+  }
+  const mean = sum / total;
+  const variance = sumSq / total - mean * mean;
+  return {
+    threshold: (first + last) >> 1,
+    separation: variance > 0 ? Math.max(0, best) / (total * total) / variance : 0,
+  };
+}
+
+export function binarize(gray: Uint8Array, threshold: number): Uint8Array {
+  for (let i = 0; i < gray.length; i++) gray[i] = gray[i] > threshold ? 255 : 0;
+  return gray;
+}
+
+/**
+ * Skew in degrees, positive when text lines run downhill (clockwise).
+ * Scores each candidate angle by how sharply ink bunches into rows.
+ */
+export function estimateSkew(gray: Bytes, w: number, h: number, threshold: number, maxAngle = 7): number {
+  const step = Math.max(1, Math.ceil(Math.max(w, h) / 900));
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      if (gray[y * w + x] <= threshold) {
+        xs.push(x / step);
+        ys.push(y / step);
+      }
+    }
+  }
+  const cells = (w / step) * (h / step);
+  // Too little ink to judge, or a photo / dark page rather than text.
+  if (xs.length < 60 || xs.length > cells * 0.5) return 0;
+  const every = Math.max(1, Math.floor(xs.length / 40000));
+  const bins = new Float64Array(Math.ceil((w + h) / step) * 2 + 4);
+  const offset = bins.length >> 1;
+  const score = (deg: number) => {
+    bins.fill(0);
+    const t = Math.tan((deg * Math.PI) / 180);
+    for (let i = 0; i < xs.length; i += every) bins[Math.round(ys[i] - xs[i] * t) + offset]++;
+    let s = 0;
+    for (let i = 1; i < bins.length; i++) s += (bins[i] - bins[i - 1]) ** 2;
+    return s;
+  };
+  const search = (from: number, to: number, inc: number) => {
+    let best = 0;
+    let bestScore = -1;
+    for (let a = from; a <= to + 1e-9; a += inc) {
+      const s = score(a);
+      if (s > bestScore) [best, bestScore] = [a, s];
+    }
+    return best;
+  };
+  const coarse = search(-maxAngle, maxAngle, 0.5);
+  const fine = search(coarse - 0.5, coarse + 0.5, 0.1);
+  // A flat page must beat zero clearly, or noise would tilt it.
+  return Math.abs(fine) < 0.25 || score(fine) < score(0) * 1.05 ? 0 : Math.round(fine * 10) / 10;
+}
+
+/** Rotates around the centre so that lines skewed by `deg` become level. White fills the corners. */
+export function rotateGray(gray: Uint8Array, w: number, h: number, deg: number): Uint8Array {
+  const out = new Uint8Array(gray.length).fill(255);
+  const rad = (deg * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(rad), Math.sin(rad)];
+  const [cx, cy] = [w / 2, h / 2];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const sx = (x - cx) * cos - (y - cy) * sin + cx;
+      const sy = (x - cx) * sin + (y - cy) * cos + cy;
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) continue;
+      const [fx, fy] = [sx - x0, sy - y0];
+      const i = y0 * w + x0;
+      out[y * w + x] =
+        (gray[i] * (1 - fx) + gray[i + 1] * fx) * (1 - fy) + (gray[i + w] * (1 - fx) + gray[i + w + 1] * fx) * fy;
+    }
+  }
+  return out;
+}
+
+/** Maps a point in the levelled image back to the original image. */
+export function undoDeskew(x: number, y: number, w: number, h: number, deg: number): { x: number; y: number } {
+  const rad = (deg * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(rad), Math.sin(rad)];
+  const [dx, dy] = [x - w / 2, y - h / 2];
+  return { x: dx * cos - dy * sin + w / 2, y: dx * sin + dy * cos + h / 2 };
+}
+
+/** Grayscale, contrast stretch, Otsu, deskew. Only clearly two-tone pages are turned to pure black and white. */
+export function prepareForOcr(rgba: Bytes, w: number, h: number): { gray: Uint8Array; angle: number } {
+  let gray = stretchContrast(toGray(rgba));
+  const { threshold, separation } = otsu(gray);
+  const angle = estimateSkew(gray, w, h, threshold);
+  if (angle !== 0) gray = rotateGray(gray, w, h, angle);
+  // Uneven light makes one global threshold destroy text, so those pages stay gray.
+  if (separation > 0.82) binarize(gray, threshold);
+  return { gray, angle };
+}
+
+/** Bradley adaptive threshold: compares each pixel with the mean of its neighbourhood. */
+function adaptiveBw(gray: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(gray.length);
+  const sums = new Uint32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += gray[y * w + x];
+      sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const r = Math.max(8, Math.round(Math.max(w, h) / 40));
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(w, x + r + 1);
+      const s = sums[y1 * (w + 1) + x1] - sums[y0 * (w + 1) + x1] - sums[y1 * (w + 1) + x0] + sums[y0 * (w + 1) + x0];
+      out[y * w + x] = gray[y * w + x] * (x1 - x0) * (y1 - y0) < s * 0.86 ? 0 : 255;
+    }
+  }
+  return out;
+}
+
+export function applyScanFilter(rgba: Uint8ClampedArray, w: number, h: number, filter: ScanFilter): Uint8ClampedArray {
+  if (filter === 'color') {
+    // Per-channel stretch: removes the lamp tint and makes the paper white.
+    for (let c = 0; c < 3; c++) {
+      const hist = new Uint32Array(256);
+      for (let i = c; i < rgba.length; i += 4) hist[rgba[i]]++;
+      const px = rgba.length / 4;
+      let lo = 0;
+      let hi = 255;
+      for (let n = 0; lo < 120 && (n += hist[lo]) <= px * 0.01; ) lo++;
+      for (let n = 0; hi > 120 && (n += hist[hi]) <= px * 0.08; ) hi--;
+      const k = 255 / Math.max(1, hi - lo);
+      for (let i = c; i < rgba.length; i += 4) rgba[i] = (rgba[i] - lo) * k;
+    }
+    return rgba;
+  }
+  const gray = toGray(rgba);
+  const out = filter === 'bw' ? adaptiveBw(gray, w, h) : stretchContrast(gray);
+  for (let i = 0, j = 0; j < out.length; i += 4, j++) {
+    rgba[i] = rgba[i + 1] = rgba[i + 2] = out[j];
+    rgba[i + 3] = 255;
+  }
+  return rgba;
+}
+
+/** Turns paper transparent, keeps the ink colour and crops to the signature. Null when no ink is found. */
+export function extractSignature(rgba: Uint8ClampedArray, w: number, h: number): { rgba: Uint8ClampedArray; w: number; h: number } | null {
+  const gray = toGray(rgba);
+  // Dividing by the local paper brightness removes shadows before thresholding.
+  const ink = adaptiveBw(gray, w, h);
+  const { threshold } = otsu(gray);
+  let [x0, y0, x1, y1] = [w, h, -1, -1];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const on = ink[i] === 0 && gray[i] <= threshold + 25;
+      const soft = on ? Math.min(255, 110 + (threshold + 25 - gray[i]) * 3) : 0;
+      rgba[i * 4 + 3] = soft;
+      if (soft > 0) {
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+    }
+  }
+  if (x1 - x0 < 8 || y1 - y0 < 4) return null;
+  const [cw, ch] = [x1 - x0 + 1, y1 - y0 + 1];
+  const out = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    const from = ((y + y0) * w + x0) * 4;
+    out.set(rgba.subarray(from, from + cw * 4), y * cw * 4);
+  }
+  return { rgba: out, w: cw, h: ch };
+}

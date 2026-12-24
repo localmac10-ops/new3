@@ -1,0 +1,7 @@
+node_modules
+dist
+public/tesseract
+public/pdfjs
+test-results
+playwright-report
+*.tsbuildinfo

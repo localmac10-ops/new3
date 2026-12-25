@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
 import { useDoc, usePages } from '../../store/documentStore';
 import { closeFind, findStore, useFind } from '../../store/findStore';
-import { setTool, toast } from '../../store/uiStore';
+import { setTool, toast, useUi } from '../../store/uiStore';
 import { cx, IconButton, inputClass, useBackToClose } from '../ui';
 
 /** The search itself reads pages with pdf.js, which is on the device by the time a document is open. */
@@ -23,6 +23,7 @@ export function FindBar() {
   const count = useFind((s) => s.hits.length);
   const current = useFind((s) => s.current);
   const searching = useFind((s) => s.searching);
+  const answers = useFind((s) => s.answers);
   const done = useFind((s) => s.pagesDone);
   const total = useFind((s) => s.pagesTotal);
   const withoutText = useFind((s) => s.pagesWithoutText);
@@ -58,6 +59,13 @@ export function FindBar() {
   }, [query, pages, edits]);
   useEffect(() => () => void engine().then((e) => e.stopFind()).catch(() => undefined), []);
 
+  // A tool sheet that rises over the hit the reader is at would hide it. The view follows, as it does for a hit off screen.
+  const covered = useUi((s) => s.sheet?.cover ?? 0);
+  useEffect(() => {
+    const { hits, current: at } = findStore.get();
+    if (covered > 0 && hits[at]) void engine().then((e) => e.showHit(hits[at])).catch(failed);
+  }, [covered]);
+
   // Notices keep clear of the bar.
   useEffect(() => {
     const el = bar.current;
@@ -89,7 +97,9 @@ export function FindBar() {
   };
 
   const asked = query.trim() !== '';
-  const tally = !asked ? '' : count ? (current >= 0 ? `${current + 1} of ${count}` : `${count} found`) : searching ? 'Searching' : 'No matches';
+  // The count on show is not final yet: letters were typed since, or pages are still being read.
+  const pending = asked && (searching || answers !== query);
+  const tally = !asked ? '' : count ? (current >= 0 ? `${current + 1} of ${count}` : `${count} found`) : pending ? 'Searching' : 'No matches';
   const note = !asked ? null
     : searching ? (slow ? `Searched ${done} of ${total} pages so far.` : null)
     : withoutText === total && total > 0 ? plural(total, 'This page has no text that can be read. Run OCR to search it.', 'This document has no text that can be read. Run OCR to search it.')
@@ -98,7 +108,7 @@ export function FindBar() {
   const offerOcr = !searching && asked && withoutText > 0;
 
   return (
-    <div ref={bar} role="search" aria-label="Find in document" className="z-20 shrink-0 border-b border-line/6 bg-ink-900 px-2 pb-1.5 md:px-5">
+    <div ref={bar} role="search" aria-label="Find in document" className="z-20 shrink-0 border-b border-line/6 bg-ink-900 px-2 py-1.5 md:px-5">
       <div className="flex items-center md:ml-auto md:max-w-xl md:gap-1">
         <div className="relative mr-1 min-w-0 flex-1">
           <input
@@ -125,7 +135,7 @@ export function FindBar() {
               }
             }}
           />
-          <span data-testid="find-count" aria-live="polite" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 whitespace-nowrap text-[13px] tabular-nums text-fog-400">{tally}</span>
+          <span data-testid="find-count" aria-live="polite" aria-busy={pending} className={cx('pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 whitespace-nowrap text-[13px] tabular-nums text-fog-400 transition-opacity', pending && count > 0 && 'opacity-60')}>{tally}</span>
         </div>
         <IconButton icon={ChevronUp} label="Previous match" disabled={!count} onClick={() => step(-1)} />
         <IconButton icon={ChevronDown} label="Next match" disabled={!count} onClick={() => step(1)} />

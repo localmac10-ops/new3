@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, LoaderCircle, Trash2 } from 'lucide-react';
 import type { ScanPage } from '../../core/cameraScanEngine';
 import { cx } from '../ui';
 
 const MOVE = 'flex min-h-11 flex-1 items-center justify-center text-fog-200 -outline-offset-2 transition-colors hover:bg-ink-700 hover:text-fog-100 disabled:pointer-events-none disabled:opacity-30';
 
-/** The scans in the order they go into the PDF. Arrows under a page move it one place, by finger, mouse or keyboard. */
-export function ScanPageGrid({ pages, onOpen, onRemove, onMove }: {
+/** A shot whose page is still being made. `thumb` is the camera picture as it was shot, small. */
+export interface WaitingShot { id: string; thumb: string }
+
+/**
+ * The scans in the order they go into the PDF. Arrows under a page move it one place, by finger, mouse or keyboard.
+ * Shots still being made into pages come last, as the camera saw them: they can be looked at and moved once they are ready.
+ */
+export function ScanPageGrid({ pages, waiting = [], onOpen, onRemove, onMove }: {
   pages: ScanPage[];
+  waiting?: WaitingShot[];
   onOpen(page: ScanPage): void;
   onRemove(page: ScanPage): void;
   onMove(page: ScanPage, by: -1 | 1): void;
@@ -53,10 +60,20 @@ export function ScanPageGrid({ pages, onOpen, onRemove, onMove }: {
             )}
           </li>
         ))}
+        {waiting.map((shot, i) => (
+          <li key={shot.id} data-testid="scan-waiting" className="overflow-hidden rounded-xl bg-ink-800 ring-1 ring-inset ring-line/8">
+            <div className="flex min-h-11 items-center"><span aria-hidden className="pl-3 text-sm font-semibold tabular-nums text-fog-100">{pages.length + i + 1}</span></div>
+            <div className="relative">
+              <img src={shot.thumb} alt="" draggable={false} className="aspect-[3/4] w-full bg-paper object-contain opacity-45" />
+              <span className="absolute inset-0 flex items-center justify-center"><LoaderCircle size={22} className="animate-spin text-fog-50" aria-hidden /></span>
+            </div>
+            <p className="sr-only">Page {pages.length + i + 1} is being prepared.</p>
+          </li>
+        ))}
       </ul>
       <p className="sr-only" aria-live="polite">{moved ? `Moved to place ${moved.place} of ${pages.length}` : ''}</p>
       <p className="mt-3 text-[13px] leading-relaxed text-fog-400">
-        {pages.length > 1 ? 'Tap a page to see it large, turn or crop it. The arrows move it earlier or later in the PDF.' : 'Tap the page to see it large, turn or crop it.'}
+        {pages.length > 1 ? 'Tap a page to see it large, turn or crop it. The arrows move it earlier or later in the PDF.' : pages.length ? 'Tap the page to see it large, turn or crop it.' : 'Your page is being prepared.'}
       </p>
     </div>
   );

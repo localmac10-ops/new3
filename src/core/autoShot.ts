@@ -30,7 +30,10 @@ export function quadShift(a: Quad, b: Quad, w: number, h: number): number {
 export function autoShot() {
   let last: Quad | null = null;
   let hold: { quad: Quad; since: number } | null = null;
-  let taken: Quad | null = null;
+  /** The sheet that was shot. `'next'`: a shot was just taken, and the first outline seen after it shows where that sheet lies. */
+  let taken: Quad | 'next' | null = null;
+  /** The outline as it was when the shot was taken: where the sheet is taken to lie if no look comes after the shot. */
+  let before: Quad | null = null;
   let misses = 0;
   return {
     /** `fresh` is false for an outline that took so long to arrive that the sheet may have moved since: it can keep a wait going, but not end it with a shot. */
@@ -41,24 +44,37 @@ export function autoShot() {
         return { state: taken ? 'shot' : 'search' };
       }
       misses = 0;
-      const before = last;
+      const was = last;
       last = quad;
       if (taken) {
+        if (taken === 'next') taken = quad;
         if (quadShift(quad, taken, w, h) <= MOVED) return { state: 'shot' };
         // A new sheet, or the same one somewhere else: the wait starts over with this look.
         taken = hold = null;
         return { state: 'moving' };
       }
-      if (!before || quadShift(quad, before, w, h) > STILL || (hold && quadShift(quad, hold.quad, w, h) > DRIFT)) {
+      if (!was || quadShift(quad, was, w, h) > STILL || (hold && quadShift(quad, hold.quad, w, h) > DRIFT)) {
         hold = null;
         return { state: 'moving' };
       }
       hold ??= { quad, since: now };
       return fresh && now - hold.since >= HOLD_MS ? { state: 'shoot' } : { state: 'holding', since: hold.since };
     },
-    took(quad: Quad | null): void {
-      taken = quad;
+    /**
+     * A shot was taken. Where its sheet lies is read from the next look, not from the last one: a user who lays down
+     * a new page and presses the shutter at once is ahead of the outline, which still shows the page before.
+     * Only looks that began after the shot may be passed to `see` from here on.
+     */
+    took(): void {
+      taken = 'next';
+      before = last;
+      misses = 0;
       hold = null;
+    },
+    /** Nobody looked for a while (a page was viewed), or the switch just went on: the wait for a still sheet starts from nothing. The page that was shot stays known. */
+    pause(): void {
+      if (taken === 'next') taken = before;
+      last = hold = null;
     },
   };
 }

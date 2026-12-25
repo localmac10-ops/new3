@@ -19,6 +19,7 @@ export function PageDialog({ onClose }: { onClose(): void }) {
   // After the dialog has taken the focus for itself.
   useEffect(() => field.current?.focus(), []);
 
+  const byTouch = window.matchMedia('(pointer: coarse)').matches;
   const range = count === 1 ? 'This document has one page.' : `This document has pages 1 to ${count}.`;
   const go = () => {
     const n = /^\d+$/.test(value.trim()) ? Number(value) : 0;
@@ -70,14 +71,14 @@ export function PageDialog({ onClose }: { onClose(): void }) {
           </span>
         </Labeled>
         <p id={`${form}-range`} role={wrong ? 'alert' : undefined} className={wrong ? 'text-[13px] leading-relaxed text-red-soft' : 'text-[13px] leading-relaxed text-fog-400'}>
-          {wrong && count > 1 ? `Type a number from 1 to ${count}. ` : ''}{range} You are on page {current + 1}.
+          {wrong && count > 1 ? `Type a number from 1 to ${count}.` : range} You are on page {current + 1}.
         </p>
       </form>
       <div className="space-y-2 border-t border-line/6 pt-4">
         <Button icon={Copy} wide disabled={busy} onClick={() => void copy()}>{"Copy this page's text"}</Button>
         {noText
           ? <p role="status" data-testid="no-page-text" className="text-[13px] leading-relaxed text-fog-200">Page {current + 1} has no text that can be read. If it is a scan, OCR can add the text.</p>
-          : <Hint>Takes all text of page {current + 1}, to paste somewhere else. To copy only a part, press and hold a word on the page.</Hint>}
+          : <Hint>Takes all text of page {current + 1}, to paste somewhere else. To copy only a part, {byTouch ? 'press and hold a word on the page.' : 'drag over it on the page and copy it there.'}</Hint>}
       </div>
     </Modal>
   );

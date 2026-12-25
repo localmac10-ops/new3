@@ -879,7 +879,7 @@ test('a copy that takes too long is given up by the app shell before the page st
 });
 
 test('a long name written right to left keeps its beginning and its ending, like any other', async ({ page }) => {
-  const arabic: PhonePdf = { id: 'ms-rtl', name: 'تقرير الحساب المصرفي السنوي لشهر يناير من عام ٢٠٢٦ النسخة النهائية.pdf', folder: 'مستندات/البنك/كشوف الحسابات السنوية/٢٠٢٦', size: 48_213, modified: Date.now() - DAY_MS };
+  const arabic: PhonePdf = { id: 'ms-rtl', name: 'تقرير الحساب المصرفي السنوي لشهر يناير من عام ٢٠٢٦ النسخة النهائية.pdf', folder: 'مستندات/البنك/٢٠٢٦/كشوف الحسابات السنوية', size: 48_213, modified: Date.now() - DAY_MS };
   await installApp(page, { filesAllowed: true, pdfs: [arabic, ...listed(2)] });
   await openApp(page);
   const rows = fileRows(page).getByRole('button');
@@ -1030,4 +1030,238 @@ test('a plain browser offers no Print button', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Save PDF' });
   await expect(dialog.getByRole('button', { name: /^Download, / })).toBeEnabled();
   await expect(dialog.getByRole('button', { name: 'Print' })).toHaveCount(0);
+});
+
+/* ---------- The start screen, the list and the save dialog on a small phone ---------- */
+
+type Spot = ReturnType<Page['locator']>;
+/** On how many lines the words of an element stand. Icons do not count. */
+const textLines = (spot: Spot) => spot.evaluate((el) => {
+  const tops = new Set<number>();
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    // Words kept for screen readers only take no line.
+    if (node.parentElement?.closest('.sr-only')) continue;
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) if (r.width > 1) tops.add(Math.round(r.top));
+  }
+  return tops.size;
+});
+const noSidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+const TILES = ['Open PDF', 'Scan', 'Images to PDF', 'Merge files'];
+
+test('on a 360x780 phone the first screen holds the four actions and the start of the PDFs, or the button that asks for them', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await installApp(page, { filesAllowed: true, pdfs: listed(12) });
+  await openApp(page);
+  await expect(fileRows(page)).toHaveCount(8);
+  for (const name of TILES) await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+  // Not a sliver of the list: the filter, the choice of order and whole rows, without a swipe.
+  await expect(phonePdfs(page).getByRole('searchbox')).toBeInViewport({ ratio: 1 });
+  for (const row of [0, 1, 2]) await expect(fileRows(page).nth(row)).toBeInViewport({ ratio: 1 });
+  expect(await noSidewaysScroll(page)).toBe(true);
+
+  // Access taken away: the short explanation and its button take the place of the list, still on the first screen.
+  await phone(page, { filesAllowed: false });
+  await comeBack(page);
+  await expect(showButton(page)).toBeInViewport({ ratio: 1 });
+  expect(await textLines(showButton(page))).toBe(1);
+  const words = phonePdfs(page).locator('p').first();
+  await expect(words).toHaveText('To show them, Android only offers access to all files. Redline only reads: it changes no file, and nothing leaves the phone.');
+  expect(await textLines(words)).toBeLessThanOrEqual(3);
+
+  // The same at 320 px: one line on the button, nothing sticks out.
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await textLines(showButton(page))).toBe(1);
+  expect((await showButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await noSidewaysScroll(page)).toBe(true);
+});
+
+test('in a browser on a 360x780 phone a returning user sees the four actions and the drafts without a swipe', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openApp(page, await letterPdf());
+  await page.getByRole('button', { name: 'Home' }).click();
+  const drafts = page.getByRole('region', { name: 'Recent drafts' });
+  await expect(drafts.getByRole('listitem')).toHaveCount(1);
+  for (const name of TILES) await expect(page.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(drafts.getByRole('listitem').first()).toBeInViewport({ ratio: 1 });
+});
+
+test('each start card has one line for its name and one for its hint, at 360 and at 320 px', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: listed(3) });
+  await openApp(page);
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    const heights: number[] = [];
+    for (const name of TILES) {
+      const card = page.getByRole('button', { name, exact: true });
+      const lines = card.locator('[data-tile-line]');
+      await expect(lines).toHaveCount(2);
+      // Two lines in all: no word alone on a third.
+      expect(await textLines(lines.nth(0)), `${name} at ${width}`).toBe(1);
+      expect(await textLines(lines.nth(1)), `hint of ${name} at ${width}`).toBe(1);
+      expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      heights.push(Math.round((await card.boundingBox())!.height));
+    }
+    // No card is taller than what stands in it needs: all four are alike.
+    expect(new Set(heights).size).toBe(1);
+    expect(heights[0]).toBeGreaterThanOrEqual(44);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  }
+});
+
+test('a row shows the folder the file is in, and a long name keeps its beginning and its ending with no gap between', async ({ page }) => {
+  const deep = 'WhatsApp/Media/WhatsApp Documents';
+  const long = 'Class 10 Mathematics Sample Question Paper 2026-27.pdf';
+  const files: PhonePdf[] = [
+    { id: 'ms-a', name: 'Aadhaar_card_scan_final_v2 (1).pdf', folder: deep, size: 1_870_000, modified: Date.now() },
+    { id: 'ms-b', name: long, folder: 'Download', size: 3_690_000, modified: Date.now() - DAY_MS },
+    { id: 'ms-c', name: 'ticket.pdf', folder: '', size: 2_780_000, modified: Date.now() - 2 * DAY_MS },
+  ];
+  await installApp(page, { filesAllowed: true, pdfs: files });
+  await openApp(page);
+  const rows = fileRows(page).getByRole('button');
+  await expect(rows).toHaveCount(3);
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    // The folder itself is what is shown; the whole way to it is kept for a screen reader and as the tooltip.
+    await expect(rows.nth(0)).toContainText('WhatsApp Documents');
+    await expect(rows.nth(0)).not.toContainText('WhatsApp/Media');
+    await expect(rows.nth(0)).toHaveAccessibleName(new RegExp(`^Open Aadhaar_card_scan_final_v2 \\(1\\)\\.pdf, ${deep}, 1\\.87 MB, Today$`));
+    await expect(rows.nth(0)).toHaveAttribute('title', `${deep}/Aadhaar_card_scan_final_v2 (1).pdf`);
+    await expect(rows.nth(2)).toContainText('Phone storage');
+    // Size, day, folder: one line, read from the left without a hole in it.
+    await expect(rows.nth(1)).toContainText('3.69 MB · Yesterday · Download');
+
+    // The long name: its beginning, three dots, its ending from a whole word on. Fitted by measuring, so nothing is clipped and no room is left over in the middle.
+    await expect.poll(() => rows.nth(1).locator('span[dir="auto"]').first().textContent()).toMatch(/^Class 10 .*…$/);
+    const name = await rows.nth(1).locator('span[dir="auto"]').first().evaluate((start) => {
+      const end = start.nextElementSibling as HTMLElement;
+      const range = document.createRange();
+      range.selectNodeContents(start);
+      return {
+        end: end.textContent,
+        clipped: start.scrollWidth > start.clientWidth,
+        gap: end.getBoundingClientRect().left - range.getBoundingClientRect().right,
+        spare: start.parentElement!.getBoundingClientRect().right - end.getBoundingClientRect().right,
+      };
+    });
+    expect(name.end).toBe('2026-27.pdf');
+    expect(name.clipped).toBe(false);
+    expect(Math.abs(name.gap)).toBeLessThanOrEqual(1);
+    expect(name.spare).toBeGreaterThanOrEqual(-0.5);
+    // A short name is left whole.
+    await expect(rows.nth(2).locator('span[dir="auto"]').first()).toHaveText('ticket.pdf');
+    for (const row of await rows.all()) expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  }
+});
+
+test('a long list can be put in order by name or by size, with the choice on one row with the filter', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await installApp(page, { filesAllowed: true, pdfs: listed(12) });
+  await openApp(page);
+  const card = phonePdfs(page);
+  const order = card.getByRole('combobox', { name: 'Sort the list' });
+  const names = () => fileRows(page).getByRole('button').evaluateAll((rows) => rows.map((r) => r.getAttribute('aria-label')!.replace(/^Open (.*?\.pdf),.*$/, '$1')));
+  await expect(order).toHaveValue('newest');
+  await expect(card).toContainText('12 files, newest first.');
+  expect((await names()).slice(0, 3)).toEqual(['Paper 1.pdf', 'Paper 2.pdf', 'Paper 3.pdf']);
+
+  // Largest first: listed() makes each file bigger than the one before.
+  await order.selectOption('size');
+  await expect(card).toContainText('12 files, largest first.');
+  expect((await names()).slice(0, 3)).toEqual(['Paper 12.pdf', 'Paper 11.pdf', 'Statement 10.pdf']);
+  // By name, with numbers in their order: 2 before 11.
+  await order.selectOption('name');
+  await expect(card).toContainText('12 files, by name.');
+  expect(await names()).toEqual(['Paper 1.pdf', 'Paper 2.pdf', 'Paper 3.pdf', 'Paper 4.pdf', 'Paper 6.pdf', 'Paper 7.pdf', 'Paper 8.pdf', 'Paper 9.pdf']);
+  // The filter keeps the chosen order.
+  await card.getByRole('searchbox').fill('statement');
+  expect(await names()).toEqual(['Statement 5.pdf', 'Statement 10.pdf']);
+  await card.getByRole('searchbox').fill('');
+
+  // One row, at 360 and at 320 px, each part big enough for a thumb.
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    const [field, choice] = [(await card.getByRole('searchbox').boundingBox())!, (await order.boundingBox())!];
+    expect(Math.abs(field.y - choice.y)).toBeLessThanOrEqual(1);
+    expect(field.x + field.width).toBeLessThan(choice.x);
+    expect(choice.height).toBeGreaterThanOrEqual(44);
+    expect(field.width).toBeGreaterThanOrEqual(150);
+    expect(await noSidewaysScroll(page)).toBe(true);
+  }
+
+  // The choice is kept over a trip into a document and back. A short list has no field and stays as it came.
+  await phone(page, { pdfs: listed(3) });
+  await comeBack(page);
+  await expect(fileRows(page)).toHaveCount(3);
+  await expect(order).toHaveCount(0);
+  await expect(card).toContainText('3 files, newest first.');
+});
+
+test('the save dialog keeps the words of every button on one line at 360 and 320 px, in the app and in a browser', async ({ page, browser, baseURL }) => {
+  await installApp(page);
+  await openApp(page, await letterPdf());
+  const { dialog, save } = await openSaveDialog(page);
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    const share = dialog.getByRole('button', { name: 'Share', exact: true });
+    const print = dialog.getByRole('button', { name: 'Print', exact: true });
+    for (const button of [share, print, save]) {
+      expect(await textLines(button)).toBe(1);
+      expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    // Share and Print side by side, Save on a row of its own below them, as wide as the two together.
+    const [a, b, c] = [(await share.boundingBox())!, (await print.boundingBox())!, (await save.boundingBox())!];
+    expect(Math.abs(a.y - b.y)).toBeLessThanOrEqual(1);
+    expect(c.y).toBeGreaterThanOrEqual(a.y + a.height);
+    expect(Math.abs(c.width - (b.x + b.width - a.x))).toBeLessThanOrEqual(1);
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+
+  // A browser has no app shell: its one button says "Download".
+  const context = await browser.newContext({ baseURL, viewport: { width: 360, height: 700 } });
+  const plain = await context.newPage();
+  await openApp(plain, await letterPdf());
+  await plain.getByRole('button', { name: 'Save', exact: true }).click();
+  const download = plain.getByRole('dialog', { name: 'Save PDF' }).getByRole('button', { name: /^Download, / });
+  await expect(download).toBeEnabled();
+  for (const width of [360, 320]) {
+    await plain.setViewportSize({ width, height: 700 });
+    expect(await textLines(download)).toBe(1);
+    expect(await download.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await context.close();
+});
+
+test('settings in the app speak to a phone owner and claim nothing a browser would', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await installApp(page);
+  await openApp(page, await letterPdf());
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  // What the mode does, in plain words, and what the phone has.
+  await expect(settings).toContainText(/(Eco Mode is on: it draws fewer pages at a time and skips some effects, to save memory\.|Full is on: it draws more pages at a time, with every effect\.) This device: \d+ processor cores?, (\d+(\.\d+)? GB of memory|memory size not reported)\./);
+  await expect(settings).not.toContainText(/live pages|lighter graphics|tier|readiness|Status:/i);
+  // Nothing to download, install or wait for in the app.
+  await expect(settings.getByRole('button', { name: /Get OCR pack|Install App|Check offline use/ })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: 'Check the app' })).toBeVisible();
+  // Every function is still there: the mode, the theme, and the strip of live numbers.
+  await settings.getByRole('radio', { name: 'Full' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-hardware-tier', 'standard');
+  await expect(settings).toContainText('Full is on: it draws more pages at a time, with every effect.');
+  await settings.getByRole('radio', { name: 'Eco Mode' }).click();
+  await expect(settings).toContainText('Eco Mode is on: it draws fewer pages at a time and skips some effects, to save memory.');
+  await settings.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(page.getByTestId('memory-hud')).toHaveCount(0);
+  await settings.getByText('Show memory use', { exact: true }).click();
+  await expect(page.getByTestId('memory-hud')).toBeVisible();
+  await settings.getByText('Show memory use', { exact: true }).click();
+  await expect(page.getByTestId('memory-hud')).toHaveCount(0);
+  // Each segment and switch keeps its words on one line at this width.
+  for (const radio of await settings.getByRole('radio').all()) expect(await textLines(radio)).toBe(1);
+  for (const button of await settings.getByRole('button').all()) expect(await textLines(button)).toBeLessThanOrEqual(1);
 });

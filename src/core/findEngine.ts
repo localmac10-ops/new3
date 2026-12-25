@@ -80,7 +80,13 @@ export async function pageGlyphs(page: PageDescriptor): Promise<Glyph[]> {
 export function exactRect(hit: FindHit, glyphs: Glyph[]): PdfRect {
   const found = hit.line && findMatches([hit.line], glyphs, stretch(hit))[0];
   // Letters that cannot be located would mark the whole line. The rough place is closer.
-  return found && found.rect !== hit.line?.rect ? found.rect : hit.rect;
+  if (!hit.line || !found || found.rect === hit.line.rect) return hit.rect;
+  // The box is cut generously, for covering text for good. A mark sits close to its letters.
+  const { rect } = found;
+  const cut = hit.line.size * 0.07;
+  return hit.line.rot % 180 === 0
+    ? { ...rect, x: rect.x + cut, width: Math.max(1, rect.width - 2 * cut) }
+    : { ...rect, y: rect.y + cut, height: Math.max(1, rect.height - 2 * cut) };
 }
 
 /** Brings a hit into view. Its page need not be drawn yet: pages keep their place and size while they wait. */
@@ -143,7 +149,7 @@ export async function runFind(query: string, moveTo: boolean): Promise<void> {
   let [pagesWithoutText, pagesFailed, done] = [0, 0, 0];
   const publish = (searching: boolean) => {
     const hits = [...head, ...tail].flat();
-    findStore.set({ hits, current: current ? hits.indexOf(current) : -1, searching, pagesDone: done, pagesTotal: pages.length, pagesWithoutText, pagesFailed });
+    findStore.set({ hits, answers: query, current: current ? hits.indexOf(current) : -1, searching, pagesDone: done, pagesTotal: pages.length, pagesWithoutText, pagesFailed });
   };
   // What the last search found stays until this one has something to show, so the marks do not flicker with every letter typed.
   findStore.set({ searching: true, pagesDone: 0, pagesTotal: pages.length });

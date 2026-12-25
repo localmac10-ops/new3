@@ -12,7 +12,7 @@ import { cancelJob, isAbort, runJob, type JobContext } from '../workers/jobQueue
 import type { ExportOptions } from '../core/pdfExporter';
 import type { CompressionResult } from '../core/compressionEngine';
 import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
-import type { PaperSize } from '../core/cameraScanEngine';
+import type { PageImage, PaperSize } from '../core/cameraScanEngine';
 import { getProfile } from '../core/deviceTier';
 import { CHUNK_BYTES, isNative, printPdf, saveNative, shareNative, type EachChunk } from '../core/native';
 
@@ -256,7 +256,7 @@ export async function compressCurrent(level: CompressionPreset, grayscale: boole
 export const useCompressed = (bytes: Uint8Array) =>
   attempt(() => runJob('Applying', () => replaceDocument(bytes.slice(), 'Compress')));
 
-export async function openImagesAsPdf(images: Blob[], paper: PaperSize, name: string, mode: 'open' | 'append'): Promise<boolean> {
+export async function openImagesAsPdf(images: (Blob | PageImage)[], paper: PaperSize, name: string, mode: 'open' | 'append'): Promise<boolean> {
   const ok = await attempt(() =>
     runJob('Building PDF', async (job) => {
       const { imagesToPdf } = await import('../core/cameraScanEngine');

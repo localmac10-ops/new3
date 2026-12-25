@@ -15,7 +15,8 @@ A private PDF studio that runs entirely in the browser. Files, scans, signatures
 | OCR | English and Hindi, adds a searchable text layer |
 | Compress | Four presets (Lossless, High, Ebook, Screen), optional grayscale on Screen, the common upload limits the result fits under, and a before and after view |
 | Stamp | Watermarks and page numbers |
-| Scan | Camera or photos to PDF: the page is found, cropped and straightened on its own, with corners to adjust by hand, turning and clean-up filters |
+| Scan | Camera or photos to PDF: the page is outlined live, shot by itself when held still ("Auto", can be switched off), cropped and straightened, with a torch where the camera has one, corners to adjust by hand under a magnifier, turning and clean-up filters |
+| Read | Find in the document (also in OCR text), go to a page, select and copy text, copy a page's text |
 
 ## Run it
 
@@ -42,7 +43,7 @@ Upload `dist/` to any static host. Serve it over HTTPS (service workers and the 
 
 ## Android app
 
-The same build runs as an Android app (Android 8 or later) through a thin Capacitor shell in `android/`. The app scans documents with the camera, opens PDFs and images from the file picker, and takes them from other apps through "Open with" and "Share". Saving opens the system "save as" picker; sharing opens the system share sheet.
+The same build runs as an Android app (Android 8 or later) through a thin Capacitor shell in `android/`. The app scans documents with the camera, opens PDFs and images from the file picker, and takes them from other apps through "Open with" and "Share". Saving opens the system "save as" picker; sharing opens the system share sheet; printing opens Android's print dialog. The browser version has no Print button, because the content security policy does not allow the frame it would need.
 
 What differs from the browser:
 
@@ -50,7 +51,7 @@ What differs from the browser:
 - Android backup and device transfer are switched off for the app, so documents, drafts and signatures stay on the device. Uninstalling the app deletes them.
 - The app asks for the camera only when the scanner opens. It declares the internet permission because Android's WebView needs it to load the app from its own package; the app makes no network requests.
 - Back closes the open panel, then returns to the start screen, then leaves the app.
-- The start screen can list the PDFs stored on the phone, newest first, to open one with a tap. This needs Android's "All files access" (on Android 8 to 10, permission to read storage), which the app asks for only when you tap "Show the PDFs on this phone", never at start. The app only reads: it lists file names, folders, sizes and dates, copies the one file you tap into its own storage to open it, and never changes, moves or deletes a file. Nothing leaves the device. Without the permission everything else works as before.
+- The start screen can list the PDFs stored on the phone, newest first, to open one with a tap. This needs Android's "All files access" (on Android 8 to 10, permission to read storage), which the app asks for only when you tap "Show the PDFs", never at start. The list can be filtered and sorted by date, name or size. The app only reads: it lists file names, folders, sizes and dates, copies the one file you tap into its own storage to open it, and never changes, moves or deletes a file. Nothing leaves the device. Without the permission everything else works as before.
 - Google Play allows "All files access" only for apps whose core purpose needs it and asks for a declaration when the app is published. For a Play release, expect to justify it or to build without the list (remove the two storage permissions from `AndroidManifest.xml` and the `DevicePdfs` section from the start screen). Installing the APK directly is not affected.
 
 Build it (needs Node 24 for the Capacitor CLI, JDK 21 and the Android SDK with `platforms;android-37.0` and `build-tools;36.0.0`):
@@ -74,7 +75,7 @@ A release build is signed when `REDLINE_KEYSTORE` (absolute path), `REDLINE_KEYS
 - Opening a password-protected PDF asks for its password and saves an unprotected copy.
 - **The last 10 documents are kept as drafts** in the browser's storage, so Home and a crash lose nothing. Delete them from the start screen or in Settings. Close removes the open document at once.
 - **Low-memory devices get Eco Mode**: fewer pages drawn at once and OCR in smaller batches. If a worker crashes, the page or scan is tried once more with half the pixels, and pages that still fail are named.
-- Settings has "Verify offline readiness", which checks that everything needed is stored on the device.
+- Settings has "Check offline use", which checks that everything needed is stored on the device.
 - Browsers: Chrome or Edge 111+, Safari 16.4+, Firefox 128+.
 
 ## Layout

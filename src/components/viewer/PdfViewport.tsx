@@ -149,7 +149,11 @@ export function PdfViewport() {
     uiStore.set({ scrollTo: null });
     const frame = el.querySelector(`[data-page-index="${scrollTo.page}"]`);
     if (!frame) return;
-    if (!scrollTo.spot) return frame.scrollIntoView({ block: 'start' });
+    if (!scrollTo.spot) {
+      // Not returned: newer browsers answer a scroll with a promise, which is no cleanup for an effect.
+      frame.scrollIntoView({ block: 'start' });
+      return;
+    }
     // A spot on the page, such as a search hit: into the middle of what can be seen, unless it is in plain view already.
     const box = el.getBoundingClientRect();
     const page = frame.getBoundingClientRect();
@@ -178,7 +182,7 @@ export function PdfViewport() {
           onCopy={(e) => {
             const picked = (e.target as Element).closest?.('input,textarea,select') ? '' : window.getSelection()?.toString() ?? '';
             if (!picked) return;
-            e.clipboardData.setData('text/plain', picked.normalize('NFC'));
+            e.clipboardData.setData('text/plain', picked.normalize('NFC').replace(/\n+$/, ''));
             e.preventDefault();
           }}
         >

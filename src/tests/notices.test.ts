@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dismissToast, MAX_TOASTS, toast, uiStore } from '../store/uiStore';
+import { dismissToast, MAX_TOASTS, PART_NOT_LOADED_TEXT, toast, uiStore } from '../store/uiStore';
 
 const shown = () => uiStore.get().toasts.map((t) => `${t.tone}: ${t.text}${t.count > 1 ? ` x${t.count}` : ''}`);
 
@@ -9,6 +9,14 @@ describe('notices', () => {
     uiStore.set({ toasts: [] });
   });
   afterEach(() => vi.useRealTimers());
+
+  it('says in plain words that a part of the app did not load, never the browser\'s sentence with a web address', () => {
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    toast('Failed to fetch dynamically imported module: http://localhost/assets/pdf-edit-abc.js', 'error');
+    expect(uiStore.get().toasts.map((t) => t.text)).toEqual([PART_NOT_LOADED_TEXT]);
+    expect(quiet).toHaveBeenCalledOnce();
+    quiet.mockRestore();
+  });
 
   it('never shows more than two, and the oldest error makes room', () => {
     expect(MAX_TOASTS).toBe(2);

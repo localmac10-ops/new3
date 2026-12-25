@@ -81,7 +81,8 @@ export const TextLayer = memo(function TextLayer({ page, index, size, scale }: P
             transform: `rotate(${turn}deg) scaleX(var(--fit, 1))`,
           }}
         >
-          {line.text}
+          {/* The line break is for the copy: boxes placed one by one would otherwise run together. */}
+          {`${line.text}\n`}
         </div>
       ))}
     </div>

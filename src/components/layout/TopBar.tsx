@@ -78,7 +78,7 @@ export function TopBar({ onOpen, onHome }: { onOpen(): void; onHome(): void }) {
               className="relative -ml-1 whitespace-nowrap rounded bg-line/6 px-1.5 font-semibold tabular-nums text-fog-200 transition-colors before:absolute before:-inset-x-2 before:-bottom-3 before:-top-8 hover:bg-line/12">
               {page} / {pages}
             </button>
-            {tier === 'eco' && <span className="inline-flex items-center gap-1" title="Eco Mode: fewer live pages, lighter graphics"><Leaf size={12} aria-hidden /><span className="max-md:sr-only">Eco</span></span>}
+            {tier === 'eco' && <span className="inline-flex items-center gap-1" title="Eco Mode: draws fewer pages at a time, to save memory"><Leaf size={12} aria-hidden /><span className="max-md:sr-only">Eco</span></span>}
             {!online && <span className="inline-flex items-center gap-1 text-ok"><WifiOff size={12} aria-hidden /><span className="max-md:sr-only">Offline</span></span>}
           </p>
         )}

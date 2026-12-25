@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { findPage, FULL_QUAD, isFullQuad, isUsableQuad, moveCorner, quadRect, quadSize, turnQuad, warpQuad, type Point, type Quad } from '../core/docDetect';
+import { findPage, flattenQuad, FULL_QUAD, isFullQuad, isUsableQuad, moveCorner, quadRect, quadSize, rimToTrim, sidesOnBorder, turnQuad, warpQuad, type Point, type Quad } from '../core/docDetect';
+import { applyScanFilter } from '../core/imageOps';
 import type { ImagePrepResponse, PageFindRequest, PageFindResponse, ScanWarpRequest } from '../types/workers';
 import { cloth, cornerError, dice, drawScene, ontoSheet, sheetAt, wood, type Scene } from './photoScenes';
 
@@ -227,6 +228,97 @@ describe('straightening a cut', () => {
   });
 });
 
+describe('clean edges on a cut', () => {
+  // The share of the outermost two pixels all round that is darker than paper, and the darkest of them.
+  const rim = (rgba: Uint8ClampedArray, w: number, h: number, floor: number) => {
+    let [n, bad, low] = [0, 0, 255];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (x >= 2 && x < w - 2 && y >= 2 && y < h - 2) continue;
+      const g = (rgba[(y * w + x) * 4] * 77 + rgba[(y * w + x) * 4 + 1] * 150 + rgba[(y * w + x) * 4 + 2] * 29) >> 8;
+      n++;
+      if (g < floor) bad++;
+      low = Math.min(low, g);
+    }
+    return { share: bad / n, low };
+  };
+  // A phone photo is far larger than the picture the page is searched in: the corners found are a pixel or two off.
+  const shrink = (rgba: Uint8ClampedArray, w: number, h: number, k: number) => {
+    const [sw, sh] = [Math.floor(w / k), Math.floor(h / k)];
+    const out = new Uint8ClampedArray(sw * sh * 4);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) for (let c = 0; c < 4; c++) {
+      let sum = 0;
+      for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) sum += rgba[((y * k + j) * w + x * k + i) * 4 + c];
+      out[(y * sw + x) * 4 + c] = sum / (k * k);
+    }
+    return { rgba: out, w: sw, h: sh };
+  };
+  const scenes: [string, number, number, number, Omit<Scene, 'w' | 'h' | 'sheet'>, Parameters<typeof sheetAt>[2]][] = [
+    ['a sheet turned a little', 320, 240, 1, { text: true }, { turn: 8, lean: 0.15 }],
+    ['a sheet on wood, with sensor noise', 320, 240, 1, { text: true, desk: wood, noise: 14 }, { turn: 8, lean: 0.15 }],
+    ['a narrow sheet turned the other way', 320, 240, 1, {}, { turn: -12, sw: 0.45, sh: 0.8 }],
+    ['a sheet seen from the side', 320, 240, 1, { text: true }, { sw: 0.5, sh: 0.7, lean: 0.3, turn: -18 }],
+    ['a large photo, the page found in a third of its size', 720, 960, 3, { text: true }, { turn: -4, sw: 0.64, sh: 0.68 }],
+    ['a large photo on wood', 720, 960, 3, { text: true, desk: wood, noise: 6 }, { turn: 9, lean: 0.2, sw: 0.6, sh: 0.6 }],
+  ];
+
+  it.each(scenes)('leaves no sliver of the desk round %s', (_, w, h, k, shot, pose) => {
+    const photo = drawScene({ w, h, sheet: sheetAt(w, h, pose), ...shot });
+    const small = k > 1 ? shrink(photo, w, h, k) : { rgba: photo, w, h };
+    const quad = findPage(small.rgba, small.w, small.h);
+    if (!quad) throw new Error('no page found');
+    const size = quadSize(quad, w, h);
+    // What the cut was before: the desk shows in the outermost pixels, and "Magic colour" turns it into a dark line.
+    const plain = warpQuad(photo, w, h, quad, size.w, size.h);
+    expect(rim(plain, size.w, size.h, 190).low).toBeLessThan(190);
+    const flat = flattenQuad(photo, w, h, quad, size.w, size.h);
+    expect(rim(flat.rgba, flat.w, flat.h, 190)).toMatchObject({ share: 0 });
+    expect(rim(applyScanFilter(flat.rgba.slice(), flat.w, flat.h, 'magic'), flat.w, flat.h, 200)).toMatchObject({ share: 0 });
+    // Paid for with a few pixels: never more than a fiftieth of a side, and a pixel of slack.
+    expect(size.w - flat.w).toBeLessThanOrEqual(2 * Math.max(3, Math.ceil(size.w * 0.02)));
+    expect(size.h - flat.h).toBeLessThanOrEqual(2 * Math.max(3, Math.ceil(size.h * 0.02)));
+  });
+
+  // A page of 200 x 300 with paper of one tone, to draw on.
+  const page = (draw: (x: number, y: number) => number) => {
+    const [w, h] = [200, 300];
+    const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.fill(draw(x, y), (y * w + x) * 4, (y * w + x) * 4 + 3);
+    return { rgba, w, h };
+  };
+
+  it('does not touch a photo that was not cut, even with print right at its edge', () => {
+    const { rgba, w, h } = page((x, y) => (x < 2 || y % 20 < 3 ? 30 : 235));
+    expect(sidesOnBorder(FULL_QUAD)).toEqual([true, true, true, true]);
+    const flat = flattenQuad(rgba, w, h, FULL_QUAD, w, h);
+    expect([flat.w, flat.h]).toEqual([w, h]);
+    expect(flat.rgba).toEqual(rgba);
+  });
+
+  it('trims a side that was cut and leaves one that lies on the border of the photo', () => {
+    // A dark line down the left and along the top, as a sliver of desk leaves it.
+    const { rgba, w, h } = page((x, y) => (x < 2 || y < 2 ? 40 : 235));
+    expect(rimToTrim(rgba, w, h)).toEqual([4, 0, 0, 4]);
+    expect(rimToTrim(rgba, w, h, [true, false, false, false])).toEqual([0, 0, 0, 4]);
+    const quad = [{ x: 0.1, y: 0 }, { x: 0.9, y: 0 }, { x: 0.9, y: 0.8 }, { x: 0.1, y: 0.8 }] as Quad;
+    expect(sidesOnBorder(quad)).toEqual([true, false, false, false]);
+  });
+
+  it('keeps print that runs to the edge of the sheet', () => {
+    // A black bar across the head of the page and a picture bleeding off its right side are print, not desk.
+    const { rgba, w, h } = page((x, y) => (y < 40 || (x > 150 && y > 100 && y < 200) ? 20 : 235));
+    expect(rimToTrim(rgba, w, h)).toEqual([0, 0, 0, 0]);
+    // Lines of text that start at the very edge are deeper than any sliver: they stay too.
+    const lines = page((x, y) => (x < 60 && y % 12 > 7 && y > 12 && y < 288 ? 20 : 235));
+    expect(rimToTrim(lines.rgba, lines.w, lines.h)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('never takes more than a fiftieth of a side', () => {
+    // Desk five pixels deep down the left of a page 200 wide: the trim stops at four, the fiftieth.
+    const { rgba, w, h } = page((x) => (x < 5 ? 40 : 235));
+    expect(rimToTrim(rgba, w, h)[3]).toBeLessThanOrEqual(4);
+  });
+});
+
 describe('the corners of a cut', () => {
   const slanted: Quad = [{ x: 0.2, y: 0.1 }, { x: 0.9, y: 0.25 }, { x: 0.8, y: 0.95 }, { x: 0.1, y: 0.7 }];
 
@@ -322,12 +414,19 @@ describe('image worker: page finding and straightening', () => {
   it('straightens and filters in one step and hands over the new pixels', async () => {
     const [reply, transfer] = await ask({ id: '5', op: 'SCAN_WARP', width: W, height: H, rgbaBuffer: photo(), quad: sheet, outWidth: 150, outHeight: 200, filter: 'bw' });
     if (!reply.ok || !('rgbaBuffer' in reply)) throw new Error('no pixels');
-    expect(reply).toMatchObject({ id: '5', width: 150, height: 200 });
+    expect(reply.id).toBe('5');
+    // The outermost pixels, where the desk shows through, are trimmed: the page comes back a little smaller than asked.
+    const { width: w, height: h } = reply;
+    expect(150 - w).toBeGreaterThanOrEqual(0);
+    expect(150 - w).toBeLessThanOrEqual(6);
+    expect(200 - h).toBeGreaterThanOrEqual(0);
+    expect(200 - h).toBeLessThanOrEqual(8);
     expect(transfer).toEqual([reply.rgbaBuffer]); // moved, not copied
     const px = new Uint8ClampedArray(reply.rgbaBuffer);
-    expect(px.length).toBe(150 * 200 * 4);
-    // Black print on white paper and nothing of the desk: the corners of the result are paper.
+    expect(px.length).toBe(w * h * 4);
+    // Black print on white paper and nothing of the desk: the whole rim of the result is paper.
     expect(new Set(px)).toEqual(new Set([0, 255]));
-    for (const i of [0, 149, 199 * 150, 200 * 150 - 1]) expect(px[i * 4]).toBe(255);
+    for (let x = 0; x < w; x++) for (const y of [0, h - 1]) expect(px[(y * w + x) * 4]).toBe(255);
+    for (let y = 0; y < h; y++) for (const x of [0, w - 1]) expect(px[(y * w + x) * 4]).toBe(255);
   });
 });

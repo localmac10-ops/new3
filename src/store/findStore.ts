@@ -20,6 +20,8 @@ export interface FindState {
   query: string;
   /** In reading order of the document. They arrive page by page while a search runs. */
   hits: FindHit[];
+  /** The words `hits` were found for. While the reader types, the hits on show still answer the words before. */
+  answers: string;
   /** The hit the reader is at, or -1. */
   current: number;
   searching: boolean;
@@ -34,7 +36,7 @@ export interface FindState {
   focus: number;
 }
 
-export const NO_RESULTS = { hits: [] as FindHit[], current: -1, searching: false, pagesDone: 0, pagesTotal: 0, pagesWithoutText: 0, pagesFailed: 0 };
+export const NO_RESULTS = { hits: [] as FindHit[], answers: '', current: -1, searching: false, pagesDone: 0, pagesTotal: 0, pagesWithoutText: 0, pagesFailed: 0 };
 
 export const findStore = createStore<FindState>({ open: false, query: '', focus: 0, ...NO_RESULTS });
 export const useFind = <R,>(select: (s: FindState) => R): R => useStore(findStore, select);

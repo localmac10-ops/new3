@@ -443,7 +443,8 @@ test('the tallest sheet stops under the top bar, and notices keep off its header
     const r = b.getBoundingClientRect();
     return `${b.getAttribute('aria-label')}: ${b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))}`;
   }));
-  expect(reachable).toEqual(['Home: true', 'Undo: true', 'Redo: true', 'Settings: true', 'Save: true']);
+  // Undo and Redo are not in the bar on a phone while there is nothing to undo or redo.
+  expect(reachable).toEqual(['Home: true', 'Page 1 of 3. Go to a page: true', 'Find in document: true', 'Settings: true', 'Save: true']);
   await page.getByRole('button', { name: 'Save', exact: true }).tap();
   await expect(page.getByRole('dialog', { name: 'Save PDF' })).toBeVisible();
   await page.goBack();
@@ -1231,7 +1232,8 @@ test('redacts for good, audits the file and forgets the original', async ({ page
   await expect(report).toContainText('Verified Audit Shield', { timeout: 30_000 });
   await expect(report).toContainText('Marked areas are solid');
   await expect(report).toContainText('3 pages checked');
-  await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
+  // Out of the bar on a phone, greyed out on a desktop.
+  await expect(page.getByRole('button', { name: 'Undo', includeHidden: true })).toBeDisabled();
 
   const bytes = await savePdf(page);
   const out = await readPdf(bytes);
@@ -1776,6 +1778,8 @@ test('live camera captures pages', async ({ page }) => {
 test('the camera outlines the sheet it sees and the shot is cropped to it', async ({ page }) => {
   // A camera that looks at a light sheet lying askew on a dark desk.
   await page.addInitScript(() => {
+    // The shot is taken by hand here. The automatic shot has tests of its own.
+    localStorage.setItem('redline_scan_auto', 'off');
     navigator.mediaDevices.getUserMedia = async () => {
       const c = Object.assign(document.createElement('canvas'), { width: 640, height: 480 });
       const x = c.getContext('2d')!;
@@ -2091,11 +2095,11 @@ test('a page shot just before Done is in the PDF, and one shot just before the s
   await page.addInitScript(() => {
     const w = window as unknown as { slow: number };
     w.slow = 0;
-    // Looking for the page can be made slow, as on an old phone.
+    // Making a page of a shot can be made slow, as on an old phone.
     const Real = window.Worker;
     window.Worker = class extends Real {
       postMessage(message: { op?: string }, transfer?: unknown) {
-        if (message.op !== 'FIND_PAGE' || !w.slow) return super.postMessage(message, transfer as Transferable[]);
+        if ((message.op !== 'FIND_PAGE' && message.op !== 'SCAN_FRAME') || !w.slow) return super.postMessage(message, transfer as Transferable[]);
         setTimeout(() => super.postMessage(message, transfer as Transferable[]), w.slow);
       }
     };
@@ -2118,8 +2122,10 @@ test('a page shot just before Done is in the PDF, and one shot just before the s
   await openCamera();
   await slow(1500);
   await shutter.click();
-  await camera.getByRole('button', { name: 'Close' }).click();
+  // The shot counts from the moment it is taken: the camera is left with "Done", and closing the scanner asks first.
+  await camera.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('dialog', { name: 'Scan to PDF' }).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Discard' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.waitForTimeout(2500);
   expect(await held()).toBe(0);
@@ -2170,4 +2176,1001 @@ test('scan pictures are released when a page is edited twice in a hurry, filtere
   await page.getByRole('button', { name: 'Discard' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(held).toBe(0);
+});
+
+/* ---------- Scanner: clean edges, page fill, torch, loupe, speed, automatic shot ---------- */
+
+/** Where the one picture of each page lies, in points: the product of the matrices set before it is drawn. */
+const picturesOf = async (bytes: Uint8Array) => {
+  const { PDFArray, PDFRawStream, decodePDFRawStream } = await import('pdf-lib');
+  const doc = await PDFDocument.load(bytes);
+  return doc.getPages().map((p) => {
+    const contents = p.node.Contents();
+    const parts = contents instanceof PDFArray ? contents.asArray().map((r) => doc.context.lookup(r)) : [contents];
+    const code = parts.map((s) => Buffer.from(s instanceof PDFRawStream ? decodePDFRawStream(s).decode() : (s as unknown as { getUnencodedContents(): Uint8Array }).getUnencodedContents()).toString('latin1')).join('\n');
+    let m = [1, 0, 0, 1, 0, 0];
+    for (const [, ...n] of code.slice(0, code.search(/\sDo\b/)).matchAll(/(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) cm/g)) {
+      const [a, b, c, d, e, f] = n.map(Number);
+      m = [a * m[0] + b * m[2], a * m[1] + b * m[3], c * m[0] + d * m[2], c * m[1] + d * m[3], e * m[0] + f * m[2] + m[4], e * m[1] + f * m[3] + m[5]];
+    }
+    const { width, height } = p.getSize();
+    return { page: [width, height], x: m[4], y: m[5], w: m[0], h: m[3] };
+  });
+};
+
+test('a scan cut to its sheet has clean edges and fills the PDF page, a photo kept whole keeps its margin', async ({ page }) => {
+  const desk = await drawImage(page, SHEET_PHOTO, 800, 1000);
+  const whole = await drawImage(page, `<h1 style="padding:60px 60px 0">Class notes</h1>${'<p style="margin:14px 60px">The whole photo is the page, right to its edges.</p>'.repeat(8)}`, 700, 990);
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  // "Magic colour", the filter the scanner starts with, is the one that turned a sliver of desk into a dark broken line.
+  await expect(page.getByRole('radio', { name: 'Magic colour' })).toBeChecked();
+  await page.getByLabel('Choose images').setInputFiles([{ name: 'desk.jpg', mimeType: 'image/jpeg', buffer: desk }, { name: 'whole.jpg', mimeType: 'image/jpeg', buffer: whole }]);
+  const scans = page.getByTestId('scan-pages').locator('img');
+  await expect(scans).toHaveCount(2, { timeout: 20_000 });
+  await expect.poll(async () => (await scans.nth(0).evaluate(rimOf)).ratio).toBeCloseTo(420 / 594, 1);
+  // Nothing darker than paper anywhere on the rim of the cut sheet.
+  const cut = await scans.nth(0).evaluate(rimOf);
+  expect(cut.rim).toBeGreaterThan(200);
+  expect(cut.width).toBeGreaterThan(380);
+  // The photo that is all page was not cut, so nothing was taken off it either.
+  expect(await scans.nth(1).evaluate((i: HTMLImageElement) => [i.naturalWidth / devicePixelRatio, i.naturalHeight / devicePixelRatio])).toEqual([700, 990]);
+
+  await page.getByRole('button', { name: 'Create PDF' }).click();
+  await expect(page.locator('[data-page-index]')).toHaveCount(2, { timeout: 20_000 });
+  const [sheet, photo] = await picturesOf(await savePdf(page));
+  // The sheet is A4 like the paper: it reaches all four edges, give or take the pixels trimmed off its rim.
+  expect(sheet.page.map(Math.round)).toEqual([595, 842]);
+  // It touches the paper's edges on its tighter side, with no margin, and is centred on the other, in its own shape.
+  expect(Math.min(sheet.x, sheet.y)).toBeCloseTo(0, 1);
+  expect(Math.max(sheet.x, sheet.y)).toBeLessThan(18);
+  expect(sheet.x * 2 + sheet.w).toBeCloseTo(595.28, 1);
+  expect(sheet.y * 2 + sheet.h).toBeCloseTo(841.89, 1);
+  expect(sheet.w / sheet.h).toBeCloseTo(cut.ratio, 2);
+  // The photo keeps a quarter inch of white all round.
+  expect(Math.min(photo.x, photo.y)).toBeCloseTo(18, 0);
+  expect(photo.x + photo.w).toBeLessThan(595.28 - 17.9);
+  expect(photo.y + photo.h).toBeLessThan(841.89 - 17.9);
+});
+
+test('the scanner says what its two rows of choices are for', async ({ page }) => {
+  const photo = await drawImage(page, '<body style="background:#e9e4d8">', 300, 400);
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  const sheet = page.getByRole('dialog', { name: 'Scan to PDF' });
+  // Before any page exists there is one row, and it has a name on screen.
+  await expect(sheet.getByText('Page colour', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('radiogroup', { name: 'Page colour' }).getByRole('radio')).toHaveText(['Original', 'Magic colour', 'B&W']);
+  await expect(sheet.getByText('Paper size', { exact: true })).toHaveCount(0);
+  await sheet.getByLabel('Choose images').setInputFiles({ name: 'a.jpg', mimeType: 'image/jpeg', buffer: photo });
+  await expect(page.getByTestId('scan-pages').locator('img')).toHaveCount(1, { timeout: 20_000 });
+  await expect(sheet.getByText('Paper size', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('radiogroup', { name: 'Paper size' }).getByRole('radio')).toHaveText(['A4', 'Letter', 'Fit image']);
+  // Each name stands right above its row.
+  for (const name of ['Page colour', 'Paper size']) {
+    const [label, row] = [(await sheet.getByText(name, { exact: true }).boundingBox())!, (await sheet.getByRole('radiogroup', { name }).boundingBox())!];
+    expect(row.y - (label.y + label.height)).toBeGreaterThanOrEqual(0);
+    expect(row.y - (label.y + label.height)).toBeLessThan(16);
+  }
+});
+
+/**
+ * A camera that looks at a light sheet on a dark desk. The test moves the sheet through `window.desk`:
+ * `dx` shifts it, `shown` takes it away, `carried` keeps it moving to and fro, `tint` is the colour of the paper.
+ * `torch` gives the camera a light (`'refuses'`: one that cannot be switched); what the app asks of it lands in `asked`.
+ */
+const deskCamera = () => {
+  const desk = { dx: 0, shown: true, carried: false, tint: '#f4f2ec', torch: false as boolean | 'refuses', asked: [] as unknown[], size: [640, 480] };
+  (window as unknown as { desk: typeof desk }).desk = desk;
+  navigator.mediaDevices.getUserMedia = async () => {
+    const [w, h] = desk.size;
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const x = c.getContext('2d')!;
+    const draw = () => {
+      x.fillStyle = '#3a2a1c';
+      x.fillRect(0, 0, w, h);
+      if (!desk.shown) return;
+      // Carried: 90 pixels to either side and back every 1.8 seconds, never still for longer than a blink.
+      const t = (performance.now() % 1800) / 1800;
+      const dx = desk.dx + (desk.carried ? (t < 0.5 ? t * 4 - 1 : 3 - t * 4) * 90 : 0);
+      x.fillStyle = desk.tint;
+      x.beginPath();
+      for (const [px, py] of [[220, 40], [430, 55], [450, 440], [200, 425]]) x.lineTo(((px + dx) * w) / 640, (py * h) / 480);
+      x.fill();
+    };
+    draw();
+    setInterval(draw, 100);
+    const stream = c.captureStream(10);
+    const [track] = stream.getVideoTracks();
+    if (desk.torch) {
+      const real = track.getCapabilities.bind(track);
+      track.getCapabilities = () => ({ ...real(), torch: true }) as MediaTrackCapabilities;
+      track.applyConstraints = async (asked?: MediaTrackConstraints) => {
+        desk.asked.push(asked);
+        if (desk.torch === 'refuses') throw new DOMException('The light is in use.', 'NotSupportedError');
+      };
+    }
+    return stream;
+  };
+  // What the camera said under its picture, in order, and whether the ring round the shutter showed.
+  const seen = { words: [] as string[], ring: false, moved: [] as string[] };
+  (window as unknown as { seen: typeof seen }).seen = seen;
+  new MutationObserver(() => {
+    const words = document.querySelector('[data-testid="camera-words"]')?.textContent ?? '';
+    if (words && words !== seen.words.at(-1)) seen.words.push(words);
+    if (document.querySelector('[data-testid="auto-ring"]')) seen.ring = true;
+  }).observe(document, { subtree: true, childList: true, characterData: true });
+  // Every effect that moves something on the camera screen.
+  const animate = Element.prototype.animate;
+  Element.prototype.animate = function (...args: Parameters<typeof animate>) {
+    seen.moved.push((this as HTMLElement).dataset?.testid ?? this.closest('[data-testid]')?.getAttribute('data-testid') ?? this.tagName);
+    return animate.apply(this, args);
+  };
+};
+type Desk = { dx: number; shown: boolean; carried: boolean; tint: string; torch: boolean | 'refuses'; asked: unknown[]; size: number[] };
+type Seen = { words: string[]; ring: boolean; moved: string[] };
+const onDesk = (page: Page, change: Partial<Desk>) => page.evaluate((c) => void Object.assign((window as unknown as { desk: Desk }).desk, c), change);
+const seenBy = (page: Page) => page.evaluate(() => (window as unknown as { seen: Seen }).seen);
+/** Opens the scanner's camera. `auto` is the choice the user is taken to have made before. */
+const openDeskCamera = async (page: Page, auto: 'on' | 'off', setup: Partial<Desk> = {}) => {
+  await page.addInitScript(deskCamera);
+  await page.addInitScript(([choice, start]) => {
+    if (!localStorage.getItem('redline_scan_auto')) localStorage.setItem('redline_scan_auto', choice as string);
+    Object.assign((window as unknown as { desk: Desk }).desk, start);
+  }, [auto, setup] as const);
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByRole('radio', { name: 'Original' }).click();
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  return page.getByRole('dialog', { name: 'Camera' });
+};
+/** Holds back what the page hands to its image worker for the named jobs, as a slow phone would. */
+const slowWorker = ([ops, ms]: readonly [readonly string[], number]) => {
+  const jobs = { asked: 0, open: 0, most: 0 };
+  (window as unknown as { jobs: typeof jobs }).jobs = jobs;
+  const Real = window.Worker;
+  window.Worker = class extends Real {
+    waiting = new Set<string>();
+    constructor(url: string | URL, options?: WorkerOptions) {
+      super(url, options);
+      this.addEventListener('message', (e: MessageEvent<{ id?: string }>) => {
+        if (e.data?.id && this.waiting.delete(e.data.id)) jobs.open--;
+      });
+    }
+    postMessage(message: { op?: string; id?: string }, transfer?: unknown) {
+      if (!ops.includes(message.op ?? '')) return super.postMessage(message, transfer as Transferable[]);
+      this.waiting.add(message.id!);
+      jobs.asked++;
+      jobs.most = Math.max(jobs.most, ++jobs.open);
+      setTimeout(() => super.postMessage(message, transfer as Transferable[]), ms);
+    }
+  };
+};
+
+test('the torch is offered by a camera that has one, switched on the camera and put out when the camera closes', async ({ page }) => {
+  const camera = await openDeskCamera(page, 'off', { torch: true });
+  const torch = camera.getByRole('button', { name: 'Torch' });
+  await expect(torch).toBeVisible({ timeout: 20_000 });
+  await expect(torch).toHaveAttribute('aria-pressed', 'false');
+  const box = (await torch.boundingBox())!;
+  expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  const asked = () => page.evaluate(() => (window as unknown as { desk: Desk }).desk.asked);
+  await torch.click();
+  await expect(torch).toHaveAttribute('aria-pressed', 'true');
+  expect(await asked()).toEqual([{ advanced: [{ torch: true }] }]);
+  await torch.click();
+  await expect(torch).toHaveAttribute('aria-pressed', 'false');
+  await torch.click();
+  await expect(torch).toHaveAttribute('aria-pressed', 'true');
+  // Left with the light on: it is put out with the camera.
+  await camera.getByRole('button', { name: 'Close' }).click();
+  await expect(camera).toHaveCount(0);
+  expect(await asked()).toEqual([{ advanced: [{ torch: true }] }, { advanced: [{ torch: false }] }, { advanced: [{ torch: true }] }, { advanced: [{ torch: false }] }]);
+  // Opened again, the light starts off.
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  await expect(torch).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a camera without a light shows no torch button, and one that refuses says so', async ({ page }) => {
+  const camera = await openDeskCamera(page, 'off');
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await expect(camera.getByRole('button', { name: 'Torch' })).toHaveCount(0);
+  await camera.getByRole('button', { name: 'Close' }).click();
+  await onDesk(page, { torch: 'refuses' });
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  const torch = camera.getByRole('button', { name: 'Torch' });
+  await torch.click();
+  await expect(page.getByText('The torch could not be switched on. Find more light for the page instead.')).toBeVisible();
+  await expect(torch).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a shot is seen at once: the screen blinks and the picture is in the strip while its page is still being made', async ({ page }) => {
+  await page.addInitScript(slowWorker, [['SCAN_FRAME', 'FIND_PAGE', 'SCAN_WARP'], 3000] as const);
+  const camera = await openDeskCamera(page, 'off');
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  const waiting = page.getByTestId('camera-waiting');
+  const ready = page.getByTestId('camera-strip').getByRole('button');
+  await camera.getByRole('button', { name: 'Capture page' }).click();
+  // Long before the page is made, the picture the camera took is in the strip and the count has gone up.
+  await expect(waiting).toHaveCount(1, { timeout: 1500 });
+  await expect(ready).toHaveCount(0);
+  expect(await waiting.locator('img').evaluate((i: HTMLImageElement) => i.decode().then(() => i.naturalWidth > i.naturalHeight && i.naturalWidth >= 128))).toBe(true);
+  await expect(waiting).toContainText('Page 1 is being prepared.');
+  await expect(camera.getByText('1 page', { exact: true })).toBeVisible();
+  await expect(camera.getByRole('button', { name: 'Done' })).toBeVisible();
+  expect((await seenBy(page)).moved).toContain('camera-flash');
+  // The camera is free for the next page meanwhile.
+  await onDesk(page, { tint: '#9fc4ff' });
+  await page.waitForTimeout(500);
+  await camera.getByRole('button', { name: 'Capture page' }).click();
+  await expect(waiting).toHaveCount(2, { timeout: 1500 });
+  await expect(camera.getByText('2 pages', { exact: true })).toBeVisible();
+
+  // Done and "Create PDF" straight away: both pages are waited for and land in the PDF in the order they were shot.
+  await camera.getByRole('button', { name: 'Done' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Scan to PDF' });
+  await expect(page.getByTestId('scan-waiting')).toHaveCount(2);
+  await sheet.getByRole('button', { name: 'Create PDF' }).click();
+  await expect(page.locator('[data-page-index]')).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const paper = (n: number) => page.locator(`[data-page-index="${n}"] canvas`).first().evaluate((c: HTMLCanvasElement) => {
+    const copy = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+    const x = copy.getContext('2d')!;
+    x.drawImage(c, c.width / 2, c.height / 2, 1, 1, 0, 0, 1, 1);
+    const [r, , b] = x.getImageData(0, 0, 1, 1).data;
+    return b - r;
+  });
+  await expect.poll(() => paper(0)).toBeLessThan(20); // the cream sheet
+  // A page is drawn once it comes into view.
+  await page.locator('[data-page-index="1"]').scrollIntoViewIfNeeded();
+  await expect.poll(() => paper(1), { timeout: 20_000 }).toBeGreaterThan(40); // the blue one
+});
+
+test('with reduced motion a shot shows in the strip without a blink', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const camera = await openDeskCamera(page, 'off');
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await camera.getByRole('button', { name: 'Capture page' }).click();
+  await expect(page.getByTestId('camera-strip').locator('li img')).toHaveCount(1, { timeout: 1500 });
+  await expect(page.getByTestId('camera-strip').getByRole('button')).toHaveCount(1, { timeout: 20_000 });
+  expect((await seenBy(page)).moved).toEqual([]);
+});
+
+test('looks at the camera picture never queue up behind a slow worker', async ({ page }) => {
+  await page.addInitScript(slowWorker, [['FIND_PAGE_IN_FRAME', 'FIND_PAGE'], 1200] as const);
+  await openDeskCamera(page, 'off');
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(4000);
+  const jobs = await page.evaluate(() => (window as unknown as { jobs: { asked: number; open: number; most: number } }).jobs);
+  // Four looks a second were wanted; the worker answers one in 1.2 seconds. The next look waits for the answer.
+  expect(jobs.most).toBe(1);
+  expect(jobs.asked).toBeGreaterThanOrEqual(3);
+  expect(jobs.asked).toBeLessThanOrEqual(6);
+});
+
+for (const [name, breakIt] of [
+  ['without camera frames to hand over', () => {
+    delete (window as { VideoFrame?: unknown }).VideoFrame;
+  }],
+  ['whose image worker cannot read camera frames', () => {
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      postMessage(message: { op?: string; id?: string; frame?: VideoFrame }, transfer?: unknown) {
+        if (message.op !== 'FIND_PAGE_IN_FRAME' && message.op !== 'SCAN_FRAME') return super.postMessage(message, transfer as Transferable[]);
+        message.frame?.close();
+        setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: { id: message.id, ok: false, error: 'OffscreenCanvas is not defined' } })));
+      }
+    };
+  }],
+] as const) {
+  test(`a browser ${name} still outlines the sheet and scans it`, async ({ page }) => {
+    await page.addInitScript(breakIt);
+    const camera = await openDeskCamera(page, 'off');
+    await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+    await camera.getByRole('button', { name: 'Capture page' }).click();
+    await expect(page.getByTestId('camera-strip').locator('li img')).toHaveCount(1, { timeout: 1500 });
+    const shot = page.getByTestId('camera-strip').getByRole('button').locator('img');
+    await expect(shot).toHaveJSProperty('complete', true, { timeout: 20_000 });
+    // The camera picture is wide. What was kept is the upright sheet.
+    const [w, h] = await shot.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]);
+    expect(h).toBeGreaterThan(w * 1.3);
+    await camera.getByRole('button', { name: 'Capture page' }).click();
+    await expect(page.getByTestId('camera-strip').getByRole('button')).toHaveCount(2, { timeout: 20_000 });
+  });
+}
+
+test('a corner being dragged is shown enlarged beside the finger, and the loupe goes when the corner is let go', async ({ page }) => {
+  const photo = await drawImage(page, SHEET_PHOTO, 800, 1000);
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByRole('radio', { name: 'Original' }).click();
+  await page.getByLabel('Choose images').setInputFiles({ name: 'desk.jpg', mimeType: 'image/jpeg', buffer: photo });
+  await page.getByRole('button', { name: 'View scan 1' }).click();
+  await page.getByRole('button', { name: 'Turn and crop' }).click();
+  const frame = page.getByTestId('crop-frame');
+  await expect(frame.locator('img')).toBeVisible();
+  const loupe = page.getByTestId('corner-loupe');
+  await expect(loupe).toHaveCount(0);
+  const view = page.viewportSize()!;
+  const middle = async (l: ReturnType<Page['locator']>) => {
+    const b = (await l.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2, r: b.width / 2 };
+  };
+  // Where the loupe's crosshair points, as a place in the photo (0 to 1): the middle of the loupe on the enlarged picture.
+  const aim = () => loupe.evaluate((el) => {
+    const [glass, picture] = [el.getBoundingClientRect(), el.querySelector('img')!.getBoundingClientRect()];
+    return { x: (glass.left + glass.width / 2 - picture.left) / picture.width, y: (glass.top + glass.height / 2 - picture.top) / picture.height, zoom: picture.width };
+  });
+
+  await page.waitForTimeout(400); // the sheet has slid into place
+  for (const [corner, to] of [['Bottom right corner', { x: 0.6, y: 0.7 }], ['Top left corner', { x: 0.3, y: 0.05 }]] as const) {
+    const from = await middle(page.getByRole('button', { name: corner }));
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await expect(loupe).toBeVisible();
+    const box = (await frame.boundingBox())!;
+    for (const k of [0.5, 1]) {
+      const finger = { x: from.x + (box.x + to.x * box.width - from.x) * k, y: from.y + (box.y + to.y * box.height - from.y) * k };
+      await page.mouse.move(finger.x, finger.y, { steps: 3 });
+      const grip = await middle(page.getByRole('button', { name: corner }));
+      const glass = await middle(loupe);
+      // Round, on screen, and clear of the finger: no part of it within a fingertip of the corner being steered.
+      expect(glass.r).toBeGreaterThanOrEqual(50);
+      expect(glass.x - glass.r).toBeGreaterThanOrEqual(0);
+      expect(glass.x + glass.r).toBeLessThanOrEqual(view.width);
+      expect(glass.y - glass.r).toBeGreaterThanOrEqual(0);
+      expect(Math.hypot(glass.x - grip.x, glass.y - grip.y) - glass.r).toBeGreaterThanOrEqual(24);
+      // The crosshair is on the corner, and the picture under it is larger than the one being cropped.
+      const seen = await aim();
+      expect(seen.x).toBeCloseTo((grip.x - box.x) / box.width, 2);
+      expect(seen.y).toBeCloseTo((grip.y - box.y) / box.height, 2);
+      expect(seen.zoom).toBeGreaterThan(box.width * 2);
+    }
+    await page.mouse.up();
+    await expect(loupe).toHaveCount(0);
+  }
+  // A corner moved with the keyboard needs no loupe: nothing covers it.
+  await page.getByRole('button', { name: 'Top left corner' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(loupe).toHaveCount(0);
+});
+
+test('the camera shoots a sheet that holds still, once, and the next one after the sheet changes', async ({ page }) => {
+  const camera = await openDeskCamera(page, 'on');
+  const auto = camera.getByRole('switch', { name: 'Auto shot' });
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+  await expect(auto).toHaveText('Auto on');
+  const box = (await auto.boundingBox())!;
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  const shots = page.getByTestId('camera-strip').locator('li img');
+  await expect(shots).toHaveCount(1, { timeout: 20_000 });
+  await expect(camera.getByText('Page shot. Now the next page.')).toBeVisible();
+  // The user saw it coming: the words, and the ring round the shutter that fills while the page holds still.
+  const seen = await seenBy(page);
+  expect(seen.words.slice(seen.words.indexOf('Page found. Hold the phone still.'))).toEqual(['Page found. Hold the phone still.', 'Hold still…', 'Page shot. Now the next page.']);
+  expect(seen.ring).toBe(true);
+  expect(seen.moved).toEqual(expect.arrayContaining(['auto-ring', 'camera-flash']));
+  // The sheet stays where it is: it is not shot a second time.
+  await page.waitForTimeout(3500);
+  await expect(shots).toHaveCount(1);
+  await expect(camera.getByText('1 page', { exact: true })).toBeVisible();
+
+  // The next sheet lies somewhere else: shot, once.
+  await onDesk(page, { dx: 90, tint: '#9fc4ff' });
+  await expect(shots).toHaveCount(2, { timeout: 20_000 });
+  await page.waitForTimeout(3000);
+  await expect(shots).toHaveCount(2);
+  // A sheet taken away, and a new one laid in exactly the same place.
+  await onDesk(page, { shown: false });
+  await expect(camera.getByText('Show the whole page to the camera.')).toBeVisible({ timeout: 20_000 });
+  await onDesk(page, { shown: true, tint: '#f4f2ec' });
+  await expect(shots).toHaveCount(3, { timeout: 20_000 });
+  await page.waitForTimeout(3000);
+  await expect(shots).toHaveCount(3);
+
+  await expect(camera.getByText('Page shot. Now the next page.')).toBeVisible();
+  await expect(camera.getByText('3 pages', { exact: true })).toBeVisible();
+
+  // All three are in the PDF.
+  await camera.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Create PDF' }).click();
+  await expect(page.locator('[data-page-index]')).toHaveCount(3, { timeout: 30_000 });
+});
+
+test('the camera does not shoot a sheet that keeps moving, nor an empty desk', async ({ page }) => {
+  const camera = await openDeskCamera(page, 'on', { carried: true });
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await expect(camera.getByText('Page found. Hold the phone still.')).toBeVisible();
+  await page.waitForTimeout(6000);
+  await expect(page.getByTestId('camera-strip').locator('li')).toHaveCount(1); // the line that says where pages appear
+  await expect(camera.getByText('Pages you shoot appear here')).toBeVisible();
+  // The ring may start at the turn of the sheet's path. It never gets to the end.
+  expect((await seenBy(page)).words).not.toContain('Page shot. Now the next page.');
+  await onDesk(page, { shown: false });
+  await expect(camera.getByText('Show the whole page to the camera.')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(2500);
+  await expect(camera.getByText('Pages you shoot appear here')).toBeVisible();
+  // Laid down and left alone, the sheet is shot.
+  await onDesk(page, { shown: true, carried: false });
+  await expect(page.getByTestId('camera-strip').locator('li img')).toHaveCount(1, { timeout: 20_000 });
+});
+
+test('with "Auto" switched off the camera shoots nothing by itself, and the choice is kept', async ({ page }) => {
+  const camera = await openDeskCamera(page, 'on', { carried: true });
+  const auto = camera.getByRole('switch', { name: 'Auto shot' });
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+  await expect(auto).toHaveText('Auto off');
+  // While it was on, the ring may have started at a turn of the sheet's path. From here on there is none.
+  await expect(page.getByTestId('auto-ring')).toHaveCount(0);
+  await page.evaluate(() => void ((window as unknown as { seen: Seen }).seen.ring = false));
+  await onDesk(page, { carried: false });
+  await expect(camera.getByText('Page found. The shot is cropped to it.')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(4000);
+  await expect(camera.getByText('Pages you shoot appear here')).toBeVisible();
+  expect((await seenBy(page)).ring).toBe(false);
+  // By hand it still shoots.
+  await camera.getByRole('button', { name: 'Capture page' }).click();
+  const shots = page.getByTestId('camera-strip').locator('li img');
+  await expect(shots).toHaveCount(1, { timeout: 20_000 });
+  // Switched on with that page still lying there: it was shot already, so it is left alone. The next sheet is shot.
+  await page.waitForTimeout(800);
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+  await expect(camera.getByText('Page shot. Now the next page.')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(3000);
+  await expect(shots).toHaveCount(1);
+  await onDesk(page, { dx: 90 });
+  await expect(shots).toHaveCount(2, { timeout: 20_000 });
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+
+  // Closed and opened again, and after the app was closed and started again: still off.
+  await camera.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+  await page.reload();
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+  await onDesk(page, { carried: false });
+  await expect(page.getByTestId('page-outline')).toBeVisible({ timeout: 20_000 });
+  await page.waitForTimeout(3000);
+  await expect(camera.getByText('Pages you shoot appear here')).toBeVisible();
+  // Switched on again, the sheet that has been lying there gets its full wait and is shot. That is kept too.
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+  await expect(shots).toHaveCount(1, { timeout: 20_000 });
+  await page.reload();
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+});
+
+test('the camera does not shoot while a page is looked at large, and shoots without motion when motion is reduced', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openDeskCamera(page, 'on');
+  const shots = page.getByTestId('camera-strip').locator('li img');
+  await expect(shots).toHaveCount(1, { timeout: 20_000 });
+  // Shot by itself, with words and a ring that stands still, and nothing that moves.
+  const seen = await seenBy(page);
+  expect(seen.words).toContain('Hold still…');
+  expect(seen.ring).toBe(true);
+  expect(seen.moved).toEqual([]);
+  // The page is opened large. A new sheet is laid down meanwhile: it waits.
+  await page.getByRole('button', { name: 'View scan 1' }).click({ timeout: 20_000 });
+  await expect(page.getByRole('dialog', { name: 'Scan 1 of 1' })).toBeVisible();
+  await onDesk(page, { dx: 90 });
+  await page.waitForTimeout(4000);
+  await expect(shots).toHaveCount(1);
+  await page.getByRole('button', { name: 'Back to camera' }).click();
+  await expect(shots).toHaveCount(2, { timeout: 20_000 });
+});
+
+/* ---------- Reading: find in the document, go to a page, select and copy text ---------- */
+
+import { PDFOperator, PDFString, type PDFOperatorNames } from 'pdf-lib';
+import { pdf as pdfFile, type Upload as PdfUpload } from './fixtures';
+
+type Box = { x: number; y: number; width: number; height: number };
+
+const findField = (page: Page) => page.getByRole('textbox', { name: 'Find in document' });
+/** The count, once it is the final one for the words in the field. */
+const findCount = (page: Page) => page.locator('[data-testid="find-count"][aria-busy="false"]');
+const currentHit = (page: Page) => page.locator('[data-find-hit="current"]');
+async function startFind(page: Page, query: string): Promise<void> {
+  await page.getByRole('button', { name: 'Find in document' }).click();
+  await findField(page).fill(query);
+}
+
+/** Back, once the app has taken note of what is open: that happens a moment after it shows, sooner than a thumb gets there but not sooner than a test. */
+async function pressBack(page: Page): Promise<void> {
+  await page.waitForFunction(() => (history.state as { redlineLayer?: boolean } | null)?.redlineLayer === true);
+  await page.goBack();
+}
+
+/** Where the letter's body font puts a word: its left edge and width in points, for a line that starts at x = 60. */
+async function placeInLine(line: string, word: string, size = 13): Promise<{ x: number; width: number }> {
+  const font = await (await PDFDocument.create()).embedFont(StandardFonts.Helvetica);
+  return { x: 60 + font.widthOfTextAtSize(line.slice(0, line.indexOf(word)), size), width: font.widthOfTextAtSize(word, size) };
+}
+
+/** The box of a word in the unseen, selectable text over a page. */
+const wordBox = (page: Page, index: number, word: string): Promise<Box | null> => page.getByTestId(`text-${index}`).evaluate((layer, wanted) => {
+  for (const row of layer.children) {
+    const from = row.textContent?.indexOf(wanted) ?? -1;
+    if (from < 0 || !row.firstChild) continue;
+    const range = document.createRange();
+    range.setStart(row.firstChild, from);
+    range.setEnd(row.firstChild, from + wanted.length);
+    const r = range.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  }
+  return null;
+}, word);
+
+/**
+ * A scan as OCR leaves it: a picture of the page, and the words unseen behind it in a font that draws nothing.
+ * Lines start at x = 60, the first on y = 700 and 40 pt apart, 20 pt high; every character is 10 pt wide.
+ */
+async function scanWithHiddenText(page: Page, lines: string[]): Promise<PdfUpload> {
+  // Drawn at the page's own size on a phone as well, where a tab without this lays out for a wider screen.
+  const picture = await drawImage(page, '<meta name="viewport" content="width=device-width,initial-scale=1">' + lines.map((t, i) => `<p style="position:absolute;margin:0;left:60px;top:${118 + i * 40}px;font-size:20px;white-space:nowrap">${t}</p>`).join(''), 595, 842);
+  const doc = await PDFDocument.create();
+  const sheet = doc.addPage([595, 842]);
+  sheet.drawImage(await doc.embedJpg(picture), { x: 0, y: 0, width: 595, height: 842 });
+  // The app's own OCR font, with character codes that are UTF-16: text comes back in the order it was written, in any script.
+  const glyphless = (await readFile('src/core/ocrEngine.ts', 'utf8')).match(/'(AAEAAAAK[A-Za-z0-9+/=]+)'/)?.[1] ?? '';
+  const file = Buffer.from(glyphless, 'base64');
+  const { context } = doc;
+  const gidMap = new Uint8Array(131072);
+  for (let i = 1; i < gidMap.length; i += 2) gidMap[i] = 1;
+  const descriptor = context.register(context.obj({
+    Type: 'FontDescriptor', FontName: 'GlyphLessFont', Flags: 5, FontBBox: [0, 0, 500, 1000], ItalicAngle: 0, Ascent: 1000, Descent: -1, CapHeight: 1000, StemV: 80,
+    FontFile2: context.register(context.flateStream(file, { Length1: file.length })),
+  }));
+  const cid = context.register(context.obj({
+    Type: 'Font', Subtype: 'CIDFontType2', BaseFont: 'GlyphLessFont', DW: 500, FontDescriptor: descriptor,
+    CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of('Identity'), Supplement: 0 },
+    CIDToGIDMap: context.register(context.flateStream(gidMap)),
+  }));
+  const hex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+  const ranges = Array.from({ length: 256 }, (_, hi) => `<${hex(hi)}00> <${hex(hi)}FF> <${hex(hi)}00>`);
+  const cmap = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n'
+    + `1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n${[0, 100, 200].map((i) => `${ranges.slice(i, i + 100).length} beginbfrange\n${ranges.slice(i, i + 100).join('\n')}\nendbfrange`).join('\n')}\n`
+    + 'endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend';
+  const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: 'GlyphLessFont', Encoding: 'Identity-H', DescendantFonts: [cid], ToUnicode: context.register(context.flateStream(cmap)) }));
+  const key = sheet.node.newFontDictionary('OCR', font);
+  const ops = ['q', 'BT', '3 Tr'];
+  lines.forEach((line, i) => {
+    let x = 60;
+    // Word by word, each with its following space, as the app writes them.
+    for (const word of line.split(/(?<= )/)) {
+      ops.push(`${key} 20 Tf 100 Tz 1 0 0 1 ${x} ${700 - i * 40} Tm <${[...word].map((c) => c.charCodeAt(0).toString(16).padStart(4, '0')).join('')}> Tj`);
+      x += word.length * 10;
+    }
+  });
+  sheet.pushOperators(PDFOperator.of([...ops, 'ET', 'Q'].join('\n') as unknown as PDFOperatorNames));
+  return pdfFile('scan-with-text.pdf', await doc.save());
+}
+
+test('find counts the matches, steps through them and marks them on the page', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  await startFind(page, 'asha');
+  await expect(findCount(page)).toHaveText('1 of 4');
+  // The match the reader is at is marked more strongly than the other one on this page, and right on the word.
+  const first = page.locator('[data-page-index="0"]');
+  await expect(first.locator('[data-find-hit="current"]')).toHaveCount(1);
+  await expect(first.locator('[data-find-hit="other"]')).toHaveCount(1);
+  const word = await placeInLine('Between Asha Verma and Rohan Mehta, signed in Pune.', 'Asha');
+  const from = await at(page, 0, word.x, 842 - 700 - 4);
+  const k = ((await first.boundingBox())?.width ?? 0) / 595;
+  const mark = (await currentHit(page).boundingBox())!;
+  expect(Math.abs(mark.x - from.x)).toBeLessThan(2 * k);
+  expect(Math.abs(mark.width - word.width * k)).toBeLessThan(2.5 * k);
+  // The middle of the small letters lies inside the mark.
+  expect(mark.y).toBeLessThan(from.y);
+  expect(mark.y + mark.height).toBeGreaterThan(from.y);
+
+  // Enter and the buttons step forward and back, around the ends.
+  await findField(page).press('Enter');
+  await expect(findCount(page)).toHaveText('2 of 4');
+  await findField(page).press('Shift+Enter');
+  await expect(findCount(page)).toHaveText('1 of 4');
+  const next = page.getByRole('button', { name: 'Next match' });
+  await next.click();
+  await next.click();
+  await expect(findCount(page)).toHaveText('3 of 4');
+  // The third match is on page 2. The view went there.
+  await expect(page.locator('[data-page-index="1"] [data-find-hit="current"]')).toBeInViewport();
+  await expect(page.getByLabel('Page 2 of 3')).toBeVisible();
+  await next.click();
+  await next.click();
+  await expect(findCount(page)).toHaveText('1 of 4');
+  await expect(first.locator('[data-find-hit="current"]')).toBeInViewport();
+  await page.getByRole('button', { name: 'Previous match' }).click();
+  await expect(findCount(page)).toHaveText('4 of 4');
+  await expect(page.locator('[data-page-index="2"] [data-find-hit="current"]')).toBeInViewport();
+  // Three buttons a thumb can hit.
+  for (const name of ['Previous match', 'Next match', 'Close find']) {
+    const size = (await page.getByRole('button', { name }).boundingBox())!;
+    expect(Math.min(size.width, size.height), name).toBeGreaterThanOrEqual(44);
+  }
+
+  // Capitals and the number of spaces do not matter. What is not there is said plainly.
+  await findField(page).fill('ROHAN    mehta');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  await findField(page).fill('zebra');
+  await expect(findCount(page)).toHaveText('No matches');
+  await expect(page.locator('[data-find-hit]')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Next match' })).toBeDisabled();
+});
+
+test('find goes to a match on a page far down, joins the pieces of a line and names pages without text', async ({ page, isMobile }) => {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const photo = await doc.embedJpg(await drawImage(page, '<div style="margin:80px;width:300px;height:200px;background:#8aa"></div>', 595, 842));
+  for (let n = 1; n <= 30; n++) {
+    const sheet = doc.addPage([595, 842]);
+    // Pages 5 and 9 are pictures only.
+    if (n === 5 || n === 9) sheet.drawImage(photo, { x: 0, y: 0, width: 595, height: 842 });
+    else sheet.drawText(`Report page ${n}`, { x: 60, y: 760, size: 24, font });
+    if (n === 27) {
+      // One line, drawn as two pieces.
+      sheet.drawText('Invoice', { x: 60, y: 300, size: 14, font });
+      sheet.drawText('number 2041', { x: 60 + font.widthOfTextAtSize('Invoice ', 14), y: 300, size: 14, font });
+    }
+  }
+  await openApp(page, pdfFile('report.pdf', await doc.save()));
+  // The keyboard opens the bar with the cursor in it.
+  await page.keyboard.press('Control+f');
+  await expect(findField(page)).toBeFocused();
+  await page.keyboard.type('invoice number 2041');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  const far = page.locator('[data-page-index="26"]');
+  await expect(far.locator('[data-find-hit="current"]')).toBeInViewport();
+  await expect(far.locator('canvas')).toBeVisible();
+  await expect(page.getByLabel('Page 27 of 30')).toBeVisible();
+  // The mark spans both pieces.
+  const k = ((await far.boundingBox())?.width ?? 0) / 595;
+  const mark = (await currentHit(page).boundingBox())!;
+  expect(Math.abs(mark.width - font.widthOfTextAtSize('Invoice number 2041', 14) * k)).toBeLessThan(4 * k);
+
+  const note = page.getByTestId('find-note');
+  await expect(note).toContainText('2 pages have no text that can be read. Run OCR to search them.');
+  // The way to OCR is one tap, and the bar stays in reach with the tool open.
+  await note.getByRole('button', { name: 'Open OCR' }).click();
+  await expect(page.getByRole('button', { name: 'Recognise text' })).toBeVisible();
+  const bar = page.getByRole('search', { name: 'Find in document' });
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  expect(await findField(page).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el === document.elementFromPoint(r.x + 20, r.y + r.height / 2);
+  })).toBe(true);
+  await findField(page).fill('report page 14');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  const hit = page.locator('[data-page-index="13"] [data-find-hit="current"]');
+  await expect(hit).toBeInViewport();
+  if (isMobile) {
+    // Above the sheet, not behind it.
+    const sheet = (await page.locator('[data-snap]').boundingBox())!;
+    await expect.poll(async () => { const b = (await hit.boundingBox())!; return b.y + b.height; }).toBeLessThan(sheet.y);
+  }
+});
+
+test('find reads Hindi and the text OCR put behind a scan', async ({ page, isMobile }) => {
+  await openApp(page, await scanWithHiddenText(page, ['बिजली का बिल', 'भारत सरकार', 'Customer number 48213', 'किराया अठारह हज़ार रुपये']));
+  await startFind(page, 'भारत');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  // Second line, first word: four characters of 10 pt from x = 60, on the line at y = 660.
+  const frame = page.locator('[data-page-index="0"]');
+  const k = ((await frame.boundingBox())?.width ?? 0) / 595;
+  const from = await at(page, 0, 60, 842 - 660 - 5);
+  const mark = (await currentHit(page).boundingBox())!;
+  expect(Math.abs(mark.x - from.x)).toBeLessThan(2 * k);
+  expect(Math.abs(mark.width - 40 * k)).toBeLessThan(3 * k);
+  expect(mark.y).toBeLessThan(from.y);
+  expect(mark.y + mark.height).toBeGreaterThan(from.y);
+
+  // A short i is written after its letter and drawn before it. The search goes by what is written.
+  await findField(page).fill('किराया');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  await findField(page).fill('बिजली का बिल');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  // "za" as one character, and as "ja" with a dot below: the same word.
+  for (const typed of ['ह\u095Bार', 'हज\u093Cार']) {
+    await findField(page).fill(typed);
+    await expect(findCount(page), typed).toHaveText('1 of 1');
+  }
+  await findField(page).fill('customer NUMBER 48213');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  await findField(page).fill('सरकार');
+  await expect(findCount(page)).toHaveText('1 of 1');
+
+  // The unseen text can be selected as well, and lies where the search marks it.
+  const word = (await wordBox(page, 0, 'सरकार'))!;
+  const found = (await currentHit(page).boundingBox())!;
+  expect(Math.abs(word.x - found.x)).toBeLessThan(3 * k);
+  expect(Math.abs(word.width - found.width)).toBeLessThan(4 * k);
+  if (!isMobile) {
+    await page.mouse.dblclick(word.x + word.width / 2, word.y + word.height / 2);
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('सरकार');
+  }
+});
+
+test('find closes with Escape and with Back, keeps the tools working and changes nothing in the file', async ({ page }) => {
+  const source = await letterPdf();
+  await openApp(page, source);
+  await startFind(page, 'asha');
+  await expect(findCount(page)).toHaveText('1 of 4');
+  await findField(page).press('Enter');
+  await expect(findCount(page)).toHaveText('2 of 4');
+  // Looking leaves nothing to undo, and the file saved with the marks on screen is the file that was opened.
+  await expect(page.getByRole('button', { name: 'Undo', includeHidden: true })).toBeDisabled();
+  expect(Buffer.compare(await savePdf(page), source.buffer)).toBe(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(findCount(page)).toHaveText('2 of 4');
+
+  // Escape closes the bar and takes the marks away. Opened again, the word is still there.
+  await findField(page).press('Escape');
+  await expect(page.getByRole('search')).toHaveCount(0);
+  await expect(page.locator('[data-find-hit]')).toHaveCount(0);
+  await page.keyboard.press('Control+f');
+  await expect(findField(page)).toHaveValue('asha');
+  await expect(findCount(page)).toHaveText(/of 4/);
+
+  // A tool works through the marks: a highlight drawn over the marked word.
+  await page.getByTestId('viewport').evaluate((el) => el.scrollTo(0, 0));
+  await tool(page, 'Mark up');
+  await expect(page.locator('[data-page-index="0"] [data-find-hit]')).toHaveCount(2);
+  await drag(page, await at(page, 0, 65, 140), await at(page, 0, 250, 166));
+  await expect(page.locator('[data-object="highlight"]')).toHaveCount(1);
+  await expect(findField(page)).toBeVisible();
+
+  // Back closes what was opened last, first the tool on a phone, then the bar, and the document stays.
+  for (let i = 0; i < 2 && (await page.getByRole('search').count()); i++) await pressBack(page);
+  await expect(page.getByRole('search')).toHaveCount(0);
+  await expect(page.locator('[data-find-hit]')).toHaveCount(0);
+  await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
+  await expect(page.locator('[data-object="highlight"]')).toHaveCount(1);
+});
+
+test('the page counter opens a dialog that goes to a page', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  const counter = page.getByRole('button', { name: 'Page 1 of 3. Go to a page' });
+  const size = (await counter.evaluate((el) => {
+    // The counter is small. What takes the tap reaches further.
+    const r = el.getBoundingClientRect();
+    const reach = getComputedStyle(el, '::before');
+    return { width: r.width - parseFloat(reach.left) - parseFloat(reach.right), height: r.height - parseFloat(reach.top) - parseFloat(reach.bottom) };
+  }));
+  expect(Math.min(size.width, size.height)).toBeGreaterThanOrEqual(44);
+  await counter.click();
+  const dialog = page.getByRole('dialog', { name: 'Go to page' });
+  await expect(dialog).toContainText('This document has pages 1 to 3.');
+  const field = dialog.getByRole('textbox', { name: 'Page number' });
+  await expect(field).toBeFocused();
+  await field.fill('7');
+  await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Type a number from 1 to 3.');
+  await field.fill('3');
+  await field.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('Page 3 of 3')).toBeVisible();
+  // Page 3 starts at the top of the view, or the document is scrolled as far as it goes.
+  await expect.poll(() => page.getByTestId('viewport').evaluate((el) => {
+    const top = el.querySelector('[data-page-index="2"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    return top < 40 || el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+  })).toBe(true);
+  // Back closes the dialog and goes nowhere.
+  await page.getByRole('button', { name: 'Page 3 of 3. Go to a page' }).click();
+  await expect(dialog).toBeVisible();
+  await pressBack(page);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('Page 3 of 3')).toBeVisible();
+});
+
+test('a long file name has room on a 360 px phone, with Undo in reach once there is something to undo', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'the narrow top bar is the phone one');
+  await page.setViewportSize({ width: 360, height: 780 });
+  await openApp(page, { ...(await letterPdf()), name: 'Rental agreement Asha Verma 2026-12.pdf' });
+  const name = page.getByTestId('doc-name');
+  const bar = page.locator('header').first();
+  /** Nothing of the bar sticks out, every button of it is 44 px and the topmost thing at its centre. */
+  const sound = async () => {
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+    const buttons = await bar.getByRole('button').evaluateAll((all) => all.filter((b) => !b.getAttribute('aria-label')?.startsWith('Page ')).map((b) => {
+      const r = b.getBoundingClientRect();
+      return `${b.getAttribute('aria-label')}: ${Math.min(r.width, r.height) >= 44 && r.left >= 0 && r.right <= innerWidth && b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))}`;
+    }));
+    return buttons;
+  };
+  // Nothing to undo yet: the name has the room, and all of it shows.
+  expect(await sound()).toEqual(['Home: true', 'Find in document: true', 'Settings: true', 'Save: true']);
+  expect((await name.boundingBox())!.width).toBeGreaterThanOrEqual(150);
+  await expect(name).toHaveText('Rental agreement Asha Verma 2026-12');
+  expect(await name.evaluate((el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+  // After a change Undo is there, and the name still has more than the ten letters it used to get.
+  await tool(page, 'Pages');
+  await page.getByRole('button', { name: 'Select page 1', exact: true }).click();
+  await page.getByRole('button', { name: 'Rotate' }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  expect(await sound()).toEqual(['Home: true', 'Undo: true', 'Find in document: true', 'Settings: true', 'Save: true']);
+  expect((await name.boundingBox())!.width).toBeGreaterThanOrEqual(110);
+  expect(await name.evaluate((el) => {
+    // How many letters of the name can be read.
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const box = el.getBoundingClientRect();
+    return [...range.getClientRects()].filter((r) => r.bottom <= box.bottom + 1).length;
+  })).toBeGreaterThanOrEqual(2);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('button', { name: 'Redo' }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Redo' })).toBeHidden();
+});
+
+test('text on a page can be selected and copied while reading, and belongs to the tool otherwise', async ({ page, context, isMobile }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openApp(page, await letterPdf());
+  const layer = page.getByTestId('text-0');
+  await expect(layer).toBeAttached();
+  if (!isMobile) {
+    // Dragged from the start of one line into the next.
+    const end = await placeInLine('Tenant PAN ABCDE1234F, phone 98765 43210.', ' ABCDE1234F');
+    await drag(page, await at(page, 0, 60.5, 842 - 700 - 4), await at(page, 0, end.x + 1, 842 - 674 - 4));
+    const picked = 'Between Asha Verma and Rohan Mehta, signed in Pune.\nTenant PAN';
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(picked);
+    await page.keyboard.press('Control+c');
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(picked);
+    // A double click picks a word.
+    const word = (await wordBox(page, 0, 'Rohan'))!;
+    await page.mouse.dblclick(word.x + word.width / 2, word.y + word.height / 2);
+    expect(await page.evaluate(() => window.getSelection()?.toString().trim())).toBe('Rohan');
+    // Form fields on the page still take a click.
+    await page.getByLabel('tenant').click();
+    await page.keyboard.type('Asha');
+    await expect(page.getByLabel('tenant')).toHaveValue('Asha');
+  }
+  if (isMobile) {
+    // What a finger lands on over a word is selectable text, which is what the system's long press acts on.
+    // The press itself cannot be played here: this browser has no touch selection. The rest of it can.
+    const word = (await wordBox(page, 0, 'Rohan'))!;
+    const [x, y] = [word.x + word.width / 2, word.y + word.height / 2];
+    expect(await page.evaluate(([px, py]) => {
+      const hit = document.elementFromPoint(px, py);
+      const style = hit ? getComputedStyle(hit) : null;
+      return [hit?.parentElement?.getAttribute('data-testid'), hit?.textContent?.trim(), style?.userSelect];
+    }, [x, y])).toEqual(['text-0', 'Between Asha Verma and Rohan Mehta, signed in Pune.', 'text']);
+    // A long press moves nothing, zooms nothing and opens nothing of the app's.
+    const view = page.getByTestId('viewport');
+    const before = await view.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] });
+    await page.waitForTimeout(700);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    expect(await view.evaluate((el) => [el.scrollLeft, el.scrollTop])).toEqual(before);
+    await expect(page.getByRole('group', { name: 'Zoom' })).toContainText('100%');
+    await expect(page.locator('[role="dialog"], [role="menu"], [data-snap]')).toHaveCount(0);
+    // One finger still scrolls the page with the layer under it.
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] });
+    for (let up = 20; up <= 160; up += 20) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - up, id: 0 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(() => view.evaluate((el) => el.scrollTop)).toBeGreaterThan(before[1] + 100);
+    await view.evaluate((el) => el.scrollTo(0, 0));
+  }
+  // With a tool open, presses on the page are the tool's: the layer is gone, on every page.
+  for (const name of ['Edit text', 'Mark up', 'Redact', 'Sign', 'Forms']) {
+    await tool(page, name);
+    await expect(page.locator('[data-testid^="text-"]'), name).toHaveCount(0);
+  }
+  // Back to reading, it is there again, with the marks of a search on top of it.
+  if (isMobile) await page.getByRole('button', { name: 'Close panel' }).click();
+  else await tool(page, 'Read');
+  await expect(layer).toBeAttached();
+  await startFind(page, 'rohan');
+  await expect(currentHit(page)).toBeVisible();
+  await expect(layer).toBeAttached();
+});
+
+test('the selectable text stays on the letters when the page is zoomed and turned', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  await startFind(page, 'ABCDE1234F');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  /** The word in the text layer against the search mark, which goes by the drawn letters. */
+  const apart = async () => {
+    await expect(page.getByTestId('text-0')).toBeAttached();
+    await expect(currentHit(page)).toBeVisible();
+    const [word, mark] = [(await wordBox(page, 0, 'ABCDE1234F'))!, (await currentHit(page).boundingBox())!];
+    const centre = (b: Box) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+    return { dx: Math.abs(centre(word).x - centre(mark).x), dy: Math.abs(centre(word).y - centre(mark).y), long: Math.abs(Math.max(word.width, word.height) - Math.max(mark.width, mark.height)), size: Math.min(mark.width, mark.height), upright: mark.width > mark.height };
+  };
+  const close = async (upright: boolean) => {
+    await expect.poll(async () => { const d = await apart(); return Math.max(d.dx, d.dy) / d.size; }).toBeLessThan(0.35);
+    const d = await apart();
+    expect(d.long / d.size).toBeLessThan(0.6);
+    expect(d.upright).toBe(upright);
+  };
+  await close(true);
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await close(true);
+  // Turned a quarter, the line runs down the page.
+  await tool(page, 'Pages');
+  await page.getByRole('button', { name: 'Select page 1', exact: true }).click();
+  await page.getByRole('button', { name: 'Rotate' }).click();
+  await page.getByRole('button', { name: 'Page 1 of 3. Go to a page' }).click();
+  await page.getByRole('dialog', { name: 'Go to page' }).getByRole('textbox', { name: 'Page number' }).fill('1');
+  await page.getByRole('dialog', { name: 'Go to page' }).getByRole('button', { name: 'Go', exact: true }).click();
+  await close(false);
+});
+
+test('the page dialog copies the text of a page, or says that the page has none', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const doc = await PDFDocument.load((await letterPdf()).buffer);
+  doc.removePage(2);
+  doc.removePage(1);
+  const photo = await doc.embedJpg(await drawImage(page, '<div style="margin:80px;width:300px;height:200px;background:#8aa"></div>', 595, 842));
+  doc.addPage([595, 842]).drawImage(photo, { x: 0, y: 0, width: 595, height: 842 });
+  await openApp(page, pdfFile('letter-and-photo.pdf', await doc.save()));
+  await page.evaluate(() => navigator.clipboard.writeText('before'));
+  await page.getByRole('button', { name: 'Page 1 of 2. Go to a page' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Go to page' });
+  await dialog.getByRole('button', { name: "Copy this page's text" }).click();
+  await expect(page.getByText('Copied the text of page 1.')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  // In reading order, one line of the page per line.
+  expect(copied.split('\n').slice(0, 5)).toEqual([
+    'Rental agreement',
+    'Between Asha Verma and Rohan Mehta, signed in Pune.',
+    'Tenant PAN ABCDE1234F, phone 98765 43210.',
+    'Write to asha.verma@example.in with questions.',
+    'The monthly rent is 18,500 rupees, due on the fifth.',
+  ]);
+  expect(copied.split('\n')).toHaveLength(14);
+
+  // The photo page has nothing to copy. The dialog says so and leaves the clipboard alone.
+  await page.getByRole('button', { name: 'Page 1 of 2. Go to a page' }).click();
+  await dialog.getByRole('textbox', { name: 'Page number' }).fill('2');
+  await dialog.getByRole('button', { name: 'Go', exact: true }).click();
+  await page.getByRole('button', { name: 'Page 2 of 2. Go to a page' }).click();
+  await dialog.getByRole('button', { name: "Copy this page's text" }).click();
+  await expect(dialog.getByTestId('no-page-text')).toHaveText('Page 2 has no text that can be read. If it is a scan, OCR can add the text.');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(copied);
+});
+
+test('find goes by what the page shows after a line was rewritten', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openApp(page, await letterPdf());
+  await tool(page, 'Edit text');
+  const line = await at(page, 0, 150, 142);
+  await expect(page.locator('[data-page-index="0"] [data-line]').first()).toBeAttached();
+  await page.mouse.click(line.x, line.y);
+  await page.getByRole('textbox', { name: 'Text' }).fill('किरायेदार आशा वर्मा, पुणे');
+  await expect(page.locator('[data-object="text"]')).toContainText('किरायेदार');
+
+  // The new words are found, with a mark on the rewritten line.
+  await startFind(page, 'आशा');
+  await expect(findCount(page)).toHaveText('1 of 1');
+  await expect(page.locator('[data-page-index="0"] [data-find-hit="current"]')).toBeVisible();
+  // What was painted over is not on the page any more, so it is not found: one "Asha" less, and no Rohan.
+  await findField(page).fill('rohan');
+  await expect(findCount(page)).toHaveText('No matches');
+  await findField(page).fill('asha');
+  await expect(findCount(page)).toHaveText('1 of 3');
+  // The copy of the page has the new line in place of the old one.
+  await page.getByRole('button', { name: 'Page 1 of 3. Go to a page' }).click();
+  await page.getByRole('dialog', { name: 'Go to page' }).getByRole('button', { name: "Copy this page's text" }).click();
+  await expect(page.getByText('Copied the text of page 1.')).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toContain('किरायेदार आशा वर्मा, पुणे');
+  expect(copied).not.toContain('Rohan');
+  expect(copied).toContain('Tenant PAN ABCDE1234F, phone 98765 43210.');
+
+  // Undone, the old line counts again without typing the word anew.
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(findCount(page)).toHaveText(/of 4$/);
 });

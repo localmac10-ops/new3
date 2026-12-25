@@ -20,7 +20,8 @@ export function FormLayer({ page, scale }: { page: PageDescriptor; scale: number
   const size = displaySize(page, rotation);
   const m = pdfToDisplay(page.view, rotation);
   return (
-    <div className={cx('scheme-light absolute inset-0 z-[2]', !active && 'pointer-events-none')} data-testid="form-layer">
+    // Only the fields take presses. Between them the page stays reachable, for selecting its text.
+    <div className={cx('scheme-light pointer-events-none absolute inset-0 z-[2]', active && '*:pointer-events-auto')} data-testid="form-layer">
       {fields.map((f, i) => {
         const r = mapRect(m, f.rect);
         const id = existingFieldId(page.sourceDocId, f.name);

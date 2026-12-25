@@ -69,7 +69,14 @@ export function setTool(tool: ToolId): void {
 export const MAX_TOASTS = 2;
 let toastId = 0;
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
+/** What browsers say when a part of the app that loads on demand did not arrive. It names a web address and helps nobody. */
+const PART_NOT_LOADED = /dynamically imported module|Importing a module script failed|Unable to preload CSS/i;
+export const PART_NOT_LOADED_TEXT = 'A part of Redline could not be loaded. Close Redline, open it again and repeat the step.';
 export function toast(text: string, tone: Toast['tone'] = 'info'): void {
+  if (PART_NOT_LOADED.test(text)) {
+    console.warn(text);
+    text = PART_NOT_LOADED_TEXT;
+  }
   const { toasts } = uiStore.get();
   // The same notice again is counted on the one that shows, which then stays its full time once more.
   const same = toasts.find((t) => t.text === text && t.tone === tone);

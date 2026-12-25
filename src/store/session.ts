@@ -8,12 +8,13 @@ import { liveMarks, livePages, untouched } from '../core/docContent';
 import { setTool, toast, uiStore } from './uiStore';
 import { deleteBlob, deleteDraft, getBytes, listDrafts, pruneStorage, saveSession, type SavedSession } from '../core/storage';
 import { importPdf, PasswordCancelled, releaseUnusedDocs, type AskPassword, type LoadedSource } from '../core/pdfLoader';
-import { isAbort, runJob, type JobContext } from '../workers/jobQueue';
+import { cancelJob, isAbort, runJob, type JobContext } from '../workers/jobQueue';
 import type { ExportOptions } from '../core/pdfExporter';
 import type { CompressionResult } from '../core/compressionEngine';
 import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
 import type { PaperSize } from '../core/cameraScanEngine';
 import { getProfile } from '../core/deviceTier';
+import { CHUNK_BYTES, isNative, saveNative, shareNative, type EachChunk } from '../core/native';
 
 export const readSource = (s: SourceMeta) => getBytes(s.blobKey);
 
@@ -150,10 +151,10 @@ function isPristine(c: DocContent): boolean {
 }
 
 /** Current document as PDF bytes. An unedited file comes back byte for byte. */
-async function currentBytes(content: DocContent, opts: ExportOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
+async function currentBytes(content: DocContent, opts: ExportOptions = {}, job?: JobContext): Promise<Uint8Array<ArrayBuffer>> {
   if (isPristine(content) && !opts.flattenForms && !opts.stripMetadata) return readSource(content.sources[content.primaryId]);
   const { buildPdf } = await import('../core/pdfExporter');
-  return buildPdf(content, readSource, opts);
+  return buildPdf(content, readSource, opts, job);
 }
 
 /** Replaces the document by new bytes. Undoable: the old file stays on disk, never in memory. */
@@ -214,7 +215,7 @@ export async function redactDocument(dpi: number): Promise<RedactionAuditResult 
       const old = referencedBlobKeys();
       commitRedactions(source, [...marks.values()].flat().map((m) => m.id), audit);
       // The autosave is debounced; overwrite the old recovery record right now.
-      await saveSession(snapshot(requireContent(), true)).catch(() => undefined);
+      await saveSession(snapshot(requireContent(), true)).catch(() => toast('The redacted file is open, but its recovery copy could not be stored yet. Save the PDF before you close Redline.', 'error'));
       for (const key of old) await deleteBlob(key);
       await tidy();
       return audit;
@@ -270,13 +271,60 @@ export async function openImagesAsPdf(images: Blob[], paper: PaperSize, name: st
 
 /* ---------- Export ---------- */
 
-export async function exportDocument(opts: ExportOptions): Promise<Blob | undefined> {
-  return attempt(() =>
-    runJob('Saving PDF', async () => new Blob([await currentBytes(requireContent(), opts)], { type: 'application/pdf' })),
-  );
+/** `stale` aborts when the caller no longer wants this file: the build stops without a word. */
+export async function exportDocument(opts: ExportOptions, stale?: AbortSignal): Promise<Blob | undefined> {
+  const build = runJob('Saving PDF', async (job) => {
+    stale?.throwIfAborted();
+    stale?.addEventListener('abort', cancelJob);
+    try {
+      return new Blob([await currentBytes(requireContent(), opts, job)], { type: 'application/pdf' });
+    } finally {
+      stale?.removeEventListener('abort', cancelJob);
+    }
+  });
+  return stale ? build.catch((err: unknown) => (stale.aborted ? undefined : attempt(() => Promise.reject(err)))) : attempt(() => build);
 }
 
-export function downloadBlob(blob: Blob, name: string): void {
+/** Android app: one picker or share sheet at a time. A second tap while one is coming up is dropped. */
+let handingOver = false;
+async function handOver<T>(work: () => Promise<T>): Promise<T | undefined> {
+  if (handingOver) return undefined;
+  handingOver = true;
+  try {
+    return await attempt(work);
+  } finally {
+    handingOver = false;
+  }
+}
+
+/** Android app: a file of several megabytes takes a moment to reach the app shell, so that part shows as a job with real steps. */
+function copied<T>(blob: Blob, work: (each?: EachChunk) => Promise<T>): Promise<T> {
+  return blob.size > CHUNK_BYTES * 4 ? runJob('Getting the file ready', (job) => work(job.each)) : work();
+}
+
+/** Android app: asks where to put the file. Gives the name it was saved under, or null when the user backed out. */
+async function saveWithPicker(blob: Blob, name: string): Promise<string | null> {
+  try {
+    const out = await copied(blob, (each) => saveNative(blob, name, each));
+    return out.saved ? out.name : null;
+  } catch (err) {
+    if (isAbort(err)) throw err;
+    console.warn(err);
+    throw new Error(`${name} could not be saved. Try again, or choose another folder.`);
+  }
+}
+
+/**
+ * Gives a finished file to the user: a download in a browser, the system's save picker in the Android app.
+ * False when nothing was saved. The user has been told why, unless they backed out of the picker themselves.
+ * `confirm` adds a notice in a browser; the Android app always says under which name the file was saved.
+ */
+export async function downloadBlob(blob: Blob, name: string, confirm = false): Promise<boolean> {
+  if (isNative()) {
+    const savedAs = await handOver(() => saveWithPicker(blob, name));
+    if (savedAs) toast(`Saved as ${savedAs}`, 'success');
+    return Boolean(savedAs);
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -285,21 +333,41 @@ export function downloadBlob(blob: Blob, name: string): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (confirm) toast(`Saved ${name}`, 'success');
+  return true;
 }
 
 export function canShare(blob: Blob, name: string): boolean {
-  return Boolean(navigator.canShare?.({ files: [new File([blob], name, { type: blob.type })] }));
+  // The Android share sheet takes any file; whether an app wants it shows when it opens.
+  return isNative() || Boolean(navigator.canShare?.({ files: [new File([blob], name, { type: blob.type })] }));
 }
 
-/** Opens the share sheet. Where the system refuses the file, it is downloaded instead. */
-export async function shareBlob(blob: Blob, name: string): Promise<void> {
+/** Android app: the system share sheet. Where no app can take the file, the save picker opens instead. */
+async function shareFromApp(blob: Blob, name: string): Promise<boolean> {
+  const shared = await copied(blob, (each) => shareNative(blob, name, each)).catch((err: unknown) => {
+    if (isAbort(err)) throw err;
+    console.warn(err);
+    throw new Error(`${name} could not be shared. Try again, or save it to the device instead.`);
+  });
+  if (shared) return true;
+  toast('No app on this device can take the file. Choose where to save it instead.');
+  const savedAs = await saveWithPicker(blob, name);
+  if (savedAs) toast(`Saved as ${savedAs}`, 'success');
+  return Boolean(savedAs);
+}
+
+/** Opens the share sheet. Where the system refuses the file, it is downloaded instead. False when the file went nowhere. */
+export async function shareBlob(blob: Blob, name: string): Promise<boolean> {
+  if (isNative()) return (await handOver(() => shareFromApp(blob, name))) ?? false;
   try {
     await navigator.share({ files: [new File([blob], name, { type: blob.type })], title: name });
+    return true;
   } catch (err) {
-    if (isAbort(err)) return; // the user closed the share sheet
+    if (isAbort(err)) return false; // the user closed the share sheet
     console.warn(err);
-    downloadBlob(blob, name);
+    void downloadBlob(blob, name);
     toast('Sharing did not work here, so the file was downloaded instead.');
+    return true;
   }
 }
 

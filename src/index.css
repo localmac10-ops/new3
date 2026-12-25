@@ -73,6 +73,12 @@
     overflow: hidden;
     overscroll-behavior: none;
   }
+  /* Landscape on a phone: keep clear of the camera cutout and of a navigation bar at the side. */
+  #root {
+    box-sizing: border-box;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
   body {
     @apply bg-ink-950 text-fog-100 font-sans antialiased;
     -webkit-tap-highlight-color: transparent;

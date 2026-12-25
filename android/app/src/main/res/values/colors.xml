@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page background of the web app in its default dark theme, so no other colour flashes before the page paints. -->
+    <color name="app_background">#0B0F17</color>
+</resources>

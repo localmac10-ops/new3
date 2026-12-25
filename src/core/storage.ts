@@ -1,4 +1,5 @@
 import type { DocContent, SavedSignature } from '../types/pdf';
+import { isNative } from './native';
 
 /* Schema shared with public/sw.js. */
 const DB_NAME = 'redline_db';
@@ -242,7 +243,9 @@ export async function getModel(path: string): Promise<Uint8Array<ArrayBuffer>> {
   if (cached) return new Uint8Array(cached);
   const res = await fetch(path).catch(() => null);
   if (!res || !res.ok) {
-    throw new Error(`Could not load ${path.split('/').pop()}. Connect once to download it, then it works offline.`);
+    const name = path.split('/').pop();
+    // The Android app has the file in its package, so a connection would not help.
+    throw new Error(isNative() ? `Could not load ${name} from the app. Install Redline again.` : `Could not load ${name}. Connect once to download it, then it works offline.`);
   }
   const buffer = await res.arrayBuffer();
   await idb('models', 'readwrite', (s) => s.put(buffer, path)).catch(() => undefined);

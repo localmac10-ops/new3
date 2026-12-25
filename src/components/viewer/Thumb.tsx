@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ImageOff } from 'lucide-react';
 import type { PageDescriptor } from '../../types/pdf';
 import { displaySize, pageRotation } from '../../core/coordinates';
 import { renderPageBlob } from '../../core/pdfLoader';
@@ -39,6 +40,7 @@ export function Thumb({ page }: { page: PageDescriptor }) {
   const { thumbnailWidthPx } = useProfile();
   const box = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   const { w, h } = displaySize(page, pageRotation(page));
   useEffect(() => {
     const el = box.current;
@@ -48,7 +50,7 @@ export function Thumb({ page }: { page: PageDescriptor }) {
     const io = new IntersectionObserver(([e]) => {
       near = e.isIntersecting;
       if (!near) return setUrl(null);
-      void thumbnail(page, thumbnailWidthPx * Math.min(2, window.devicePixelRatio || 1), () => live && near).then((u) => live && near && u && setUrl(u), () => undefined);
+      void thumbnail(page, thumbnailWidthPx * Math.min(2, window.devicePixelRatio || 1), () => live && near).then((u) => live && near && u && setUrl(u), () => live && setFailed(true));
     }, { rootMargin: '150px' });
     io.observe(el);
     return () => {
@@ -58,8 +60,8 @@ export function Thumb({ page }: { page: PageDescriptor }) {
   }, [page, thumbnailWidthPx]);
   return (
     <div className="flex aspect-[3/4] items-center justify-center">
-      <div ref={box} className="page-skeleton overflow-hidden rounded-[2px] shadow-page" style={{ aspectRatio: `${w} / ${h}`, ...(w / h > 0.75 ? { width: '100%' } : { height: '100%' }) }}>
-        {url && <img src={url} alt="" draggable={false} className="size-full" />}
+      <div ref={box} className={`${failed ? 'flex items-center justify-center bg-paper text-ink-500' : 'page-skeleton'} overflow-hidden rounded-[2px] shadow-page`} style={{ aspectRatio: `${w} / ${h}`, ...(w / h > 0.75 ? { width: '100%' } : { height: '100%' }) }}>
+        {url ? <img src={url} alt="" draggable={false} className="size-full" /> : failed && <ImageOff size={18} aria-label="This page could not be drawn" />}
       </div>
     </div>
   );

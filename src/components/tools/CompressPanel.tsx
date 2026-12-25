@@ -5,6 +5,8 @@ import { PRESETS, SIZE_LIMITS, type CompressionResult } from '../../core/compres
 import { compressCurrent, downloadBlob, useCompressed as applyCompressed } from '../../store/session';
 import { toast, useUi } from '../../store/uiStore';
 import { useDoc } from '../../store/documentStore';
+import { isNative } from '../../core/native';
+import { useProfile } from '../hooks';
 import { CompareLoupe } from './CompareLoupe';
 import { Button, cx, formatBytes, Hint, Toggle } from '../ui';
 
@@ -14,6 +16,7 @@ export default function CompressPanel() {
   const name = useDoc((s) => s.name);
   const content = useDoc((s) => s.content);
   const current = useUi((s) => s.currentPage);
+  const { maxCanvasPixels } = useProfile();
   const [level, setLevel] = useState<CompressionPreset>('ebook');
   const [gray, setGray] = useState(false);
   const [out, setOut] = useState<{ result: CompressionResult; original: Uint8Array<ArrayBuffer>; for: typeof content } | null>(null);
@@ -38,6 +41,9 @@ export default function CompressPanel() {
           </button>
         ))}
       </div>
+      {(8.27 * PRESETS[level].dpi) * (11.69 * PRESETS[level].dpi) > maxCanvasPixels && (
+        <Hint>This device caps each image at {(maxCanvasPixels / 1e6).toFixed(1)} megapixels, so full-page images come out a little below {PRESETS[level].dpi} DPI.</Hint>
+      )}
       {level === 'screen' && <Toggle label="Grayscale images" hint="Photos and scans lose their colour. Text and drawings keep theirs." checked={gray} onChange={setGray} />}
       <Button tone="primary" icon={Minimize2} wide onClick={() => void run()}>Compress</Button>
       {shown && <Result {...shown} name={name} page={current} onApplied={() => setOut(null)} />}
@@ -82,7 +88,7 @@ function Result({ result: r, original, name, page, onApplied }: {
               onApplied();
               toast('The smaller version is now open. Undo brings the original back.', 'success');
             })}>Keep editing it</Button>
-            <Button tone="primary" icon={Download} className="flex-1" onClick={() => downloadBlob(new Blob([r.bytes], { type: 'application/pdf' }), `${name}-small.pdf`)}>Download</Button>
+            <Button tone="primary" icon={Download} className="flex-1" onClick={() => void downloadBlob(new Blob([r.bytes], { type: 'application/pdf' }), `${name}-small.pdf`)}>{isNative() ? 'Save to device' : 'Download'}</Button>
           </div>
         </>
       )}

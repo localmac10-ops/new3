@@ -177,6 +177,41 @@ test('password-protected files ask, retry and open', async ({ page }) => {
   expect((await readPdf(await savePdf(page))).pages[0].text).toContain('Locked statement');
 });
 
+test('Hindi text works in airplane mode before any font was used', async ({ page, context }) => {
+  await openApp(page);
+  await expect(page.getByTestId('pwa-status')).toContainText('Offline Ready', { timeout: 20_000 });
+  await page.reload();
+  await context.setOffline(true);
+  await page.reload();
+  await page.getByTestId('file-input').setInputFiles(await letterPdf());
+  await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
+  await tool(page, 'Edit text');
+  await page.getByRole('radio', { name: 'Add text' }).click();
+  const p = await at(page, 0, 400, 200);
+  await page.mouse.click(p.x, p.y);
+  await page.getByRole('textbox', { name: 'Text' }).fill('भुगतान ₹ 500');
+  await expect(page.locator('[data-object="text"]')).toContainText('भुगतान');
+  const out = await readPdf(await savePdf(page));
+  expect(out.pages[0].text.replace(/\s/g, '')).toMatch(/₹500/);
+});
+
+test('a phone photo with a rotation tag opens upright', async ({ page }) => {
+  const wide = await drawImage(page, '<div style="padding:40px;font-size:40px">RECEIPT 4471</div>', 600, 300);
+  // "Turn 90 degrees clockwise to view": what a phone held upright writes.
+  const exif = [0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+  const tagged = Buffer.concat([wide.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, exif.length + 2, ...exif]), wide.subarray(2)]);
+  await openApp(page, { name: 'photo.jpg', mimeType: 'image/jpeg', buffer: tagged });
+  const [, , w, h] = (await readPdf(await savePdf(page))).pages[0].view;
+  expect(h).toBeGreaterThan(w * 1.9);
+});
+
+test('a picture without a rotation tag keeps its shape', async ({ page }) => {
+  const wide = await drawImage(page, '<div style="padding:40px;font-size:40px">RECEIPT 4471</div>', 600, 300);
+  await openApp(page, { name: 'plain.jpg', mimeType: 'image/jpeg', buffer: wide });
+  const [, , w, h] = (await readPdf(await savePdf(page))).pages[0].view;
+  expect(w).toBeGreaterThan(h * 1.9);
+});
+
 test('files shared from another app open', async ({ page }) => {
   await openApp(page);
   await expect(page.getByTestId('pwa-status')).toContainText('Offline Ready', { timeout: 20_000 });
@@ -669,7 +704,7 @@ test('redacts for good, audits the file and forgets the original', async ({ page
   await page.getByRole('button', { name: 'Apply redaction' }).click();
   await page.getByRole('button', { name: 'Redact now' }).click();
   const report = page.getByTestId('audit-report');
-  await expect(report).toContainText('Audit passed', { timeout: 30_000 });
+  await expect(report).toContainText('Verified Audit Shield', { timeout: 30_000 });
   await expect(report).toContainText('Marked areas are solid');
   await expect(report).toContainText('3 pages checked');
   await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
@@ -720,7 +755,7 @@ test('covers with white when asked, lists the marks and drops the unwanted ones'
   await page.getByRole('radio', { name: 'White' }).click();
   await page.getByRole('button', { name: 'Apply redaction' }).click();
   await page.getByRole('button', { name: 'Redact now' }).click();
-  await expect(page.getByTestId('audit-report')).toContainText('Audit passed', { timeout: 30_000 });
+  await expect(page.getByTestId('audit-report')).toContainText('Verified Audit Shield', { timeout: 30_000 });
   // "Tenant PAN " ends near x 130, and the number runs to about x 215 on the line 168 pt from the top.
   const darkest = (x0: number, x1: number) => page.locator('[data-page-index="0"] canvas').evaluate((c: HTMLCanvasElement, [a, b]) => {
     const k = c.width / 595;

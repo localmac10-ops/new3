@@ -72,7 +72,7 @@ export function SignPanel() {
                   onClick={() => {
                     if (pending?.id === s.id) uiStore.set({ pendingSignature: null });
                     setSaved(saved.filter((x) => x.id !== s.id));
-                    void deleteSignature(s.id);
+                    void attempt(() => deleteSignature(s.id));
                   }}><Trash2 size={14} aria-hidden /></button>
               </li>
             ))}

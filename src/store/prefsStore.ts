@@ -1,4 +1,5 @@
 import { createStore, useStore } from './createStore';
+import { isNative, setBarIcons } from '../core/native';
 
 export type Theme = 'dark' | 'light' | 'system';
 
@@ -44,6 +45,7 @@ export function startTheme(): void {
     const shown = theme === 'system' ? (system.matches ? 'light' : 'dark') : theme;
     document.documentElement.dataset.theme = shown;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', BAR[shown]);
+    if (isNative()) setBarIcons(shown === 'light');
   };
   apply();
   prefsStore.subscribe(apply);

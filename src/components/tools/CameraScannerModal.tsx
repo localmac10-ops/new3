@@ -3,6 +3,7 @@ import { Camera, Check, Crop, ImagePlus, RotateCw, Trash2, X } from 'lucide-reac
 import { captureFrame, closeCamera, normalizePhoto, openCamera, renderScan, type PaperSize, type ScanEdit, type ScanPage } from '../../core/cameraScanEngine';
 import type { ScanFilter } from '../../types/pdf';
 import { normalizeRotation } from '../../core/coordinates';
+import { cameraAllowed, clearCaptures, isNative } from '../../core/native';
 import { dragCorner, FULL_CROP, turnCrop, type CropCorner } from '../../core/imageOps';
 import { newId, useDoc } from '../../store/documentStore';
 import { attempt, openImagesAsPdf } from '../../store/session';
@@ -39,8 +40,22 @@ export default function CameraScannerModal() {
   const addFiles = (input: HTMLInputElement) => {
     const files = [...(input.files ?? [])];
     input.value = '';
-    if (files.length) void attempt(() => runJob('Preparing photos', (job) => job.each(files, async (f) => add(await normalizePhoto(f)))));
+    if (!files.length) return;
+    void attempt(() => runJob('Preparing photos', (job) => job.each(files, async (f) => add(await normalizePhoto(f))))).finally(() => {
+      // Android app: the camera app wrote its photo into Redline's folder. It is read now, so the copy goes.
+      if (isNative()) void clearCaptures().catch((err: unknown) => console.warn(err));
+    });
   };
+  // Android app: with the camera refused, "Take photo" comes back empty without a word from the system.
+  useEffect(() => {
+    const input = native.current;
+    if (!input || !isNative()) return;
+    const explainRefusal = () => {
+      void cameraAllowed().then((ok) => ok || toast('Redline may not use the camera. Allow it in Android settings under Apps, Redline, Permissions, or choose images instead.', 'error'), (err: unknown) => console.warn(err));
+    };
+    input.addEventListener('cancel', explainRefusal);
+    return () => input.removeEventListener('cancel', explainRefusal);
+  });
   const refilter = (next: ScanFilter) => {
     setFilter(next);
     if (pages.length) {

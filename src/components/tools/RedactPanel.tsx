@@ -102,7 +102,7 @@ function MarkList({ marks, pageIds }: { marks: RedactionBox[]; pageIds: string[]
 function Report({ report, onMark }: { report: RedactionAuditResult; onMark(term: string): void }) {
   return (
     <div className="rise rounded-xl bg-ok/10 p-4 ring-1 ring-inset ring-ok/35" role="status" data-testid="audit-report">
-      <p className="flex items-center gap-2 font-semibold text-ok"><ShieldCheck size={18} aria-hidden /> Audit passed</p>
+      <p className="flex items-center gap-2 font-semibold text-ok"><ShieldCheck size={18} aria-hidden /> Verified Audit Shield</p>
       <p className="mt-1 text-[13px] text-fog-300">
         {report.pagesAudited} page{report.pagesAudited === 1 ? '' : 's'} checked at {new Date(report.auditedAt).toLocaleTimeString([], { timeStyle: 'short' })}. Redacted pages are {report.rasterDpiUsed} DPI images.
       </p>

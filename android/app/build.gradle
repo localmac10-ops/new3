@@ -1,0 +1,125 @@
+import com.android.build.api.artifact.SingleArtifact
+
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+// The release key lives outside the repository. Each value is read from a Gradle property or, failing that,
+// from an environment variable of the same name. Without them the release build comes out unsigned.
+def signingNames = ['REDLINE_KEYSTORE', 'REDLINE_KEYSTORE_PASSWORD', 'REDLINE_KEY_ALIAS', 'REDLINE_KEY_PASSWORD']
+def signing = signingNames.collectEntries { name ->
+    [name, providers.gradleProperty(name).orElse(providers.environmentVariable(name)).getOrNull()]
+}
+def signingMissing = signingNames.findAll { !signing[it] }
+if (signingMissing && signingMissing.size() < signingNames.size()) {
+    throw new GradleException("Release signing is only half configured. Also set ${signingMissing.join(', ')}, or unset the others.")
+}
+def signRelease = signingMissing.isEmpty()
+
+android {
+    namespace = "app.redline.pdfstudio"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "app.redline.pdfstudio"
+        minSdkVersion rootProject.ext.minSdkVersion
+        versionCode 1
+        versionName "1.0.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            // Packing a gzip file a second time costs time on every read and saves nothing.
+            noCompress 'gz'
+        }
+    }
+    signingConfigs {
+        if (signRelease) {
+            release {
+                storeFile file(signing.REDLINE_KEYSTORE)
+                storePassword signing.REDLINE_KEYSTORE_PASSWORD
+                keyAlias signing.REDLINE_KEY_ALIAS
+                keyPassword signing.REDLINE_KEY_PASSWORD
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signRelease) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+/**
+ * The Android build unpacks every asset whose name ends in ".gz" and drops the ending from its name.
+ * The page asks for the OCR language files under their ".gz" names and unpacks them itself, so this
+ * task puts the packed files back in place of the unpacked ones before the APK is put together.
+ */
+abstract class RestoreGzipAssets extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getMerged()
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getPacked()
+
+    @OutputDirectory
+    abstract DirectoryProperty getRestored()
+
+    @Inject
+    abstract FileSystemOperations getFiles()
+
+    @TaskAction
+    void restore() {
+        File target = restored.get().asFile
+        files.sync {
+            from merged
+            into target
+        }
+        packed.asFileTree.visit { FileVisitDetails found ->
+            if (found.directory) {
+                return
+            }
+            String path = found.relativePath.pathString
+            File unpacked = new File(target, path.substring(0, path.length() - '.gz'.length()))
+            if (!unpacked.delete()) {
+                throw new GradleException("Expected the build to have unpacked the asset ${path}, but ${unpacked} is not there.")
+            }
+            found.copyTo(new File(target, path))
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def restore = tasks.register("restore${variant.name.capitalize()}GzipAssets", RestoreGzipAssets) {
+            packed.from(fileTree('src/main/assets') { include '**/*.gz' })
+        }
+        variant.artifacts.use(restore)
+            .wiredWithDirectories({ it.merged }, { it.restored })
+            .toTransform(SingleArtifact.ASSETS.INSTANCE)
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'

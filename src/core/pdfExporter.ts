@@ -10,6 +10,7 @@ import { FontBook, splitRuns } from './fontEngine';
 import { BASELINE } from './textLayout';
 import { annotationRect, existingFieldId, liveMarks, livePages, placedItems, SIGNATURE_VIEW } from './docContent';
 import { DATE_FORMAT } from './dateFormat';
+import type { JobContext } from '../workers/jobQueue';
 import { drawStamps } from './stampEngine';
 import { INK_TENSION, inkPath } from './annotationEngine';
 
@@ -28,7 +29,7 @@ export function hexColor(hex: string): RGB {
 }
 
 /** Applies every pending edit and returns a finished PDF. Redaction marks are refused, never drawn as boxes. */
-export async function buildPdf(content: DocContent, read: ReadSource, opts: ExportOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
+export async function buildPdf(content: DocContent, read: ReadSource, opts: ExportOptions = {}, job?: JobContext): Promise<Uint8Array<ArrayBuffer>> {
   const pages = opts.pages ?? livePages(content);
   if (pages.length === 0) throw new Error('The document has no pages.');
   if (liveMarks(content).length) throw new Error('Apply or remove the redaction marks first. A mark alone does not remove anything.');
@@ -49,9 +50,8 @@ export async function buildPdf(content: DocContent, read: ReadSource, opts: Expo
   const byPage = new Map<string, Placed[]>();
   for (const p of placedItems(content)) byPage.set(p.item.pageId, [...(byPage.get(p.item.pageId) ?? []), p]);
   const newFields: { page: PDFPage; field: FormFieldOverlay }[] = [];
-  for (let i = 0; i < pages.length; i++) {
+  const drawPage = async (ref: PageDescriptor, i: number) => {
     const page = doc.getPage(i);
-    const ref = pages[i];
     if (ref.rotation !== 0) page.setRotation(degrees(pageRotation(ref)));
     for (const { layer, item } of byPage.get(ref.id) ?? []) {
       if (layer === 'formFields') newFields.push({ page, field: item });
@@ -60,13 +60,20 @@ export async function buildPdf(content: DocContent, read: ReadSource, opts: Expo
       else if (layer === 'annotations') addAnnotation(doc, page, item);
     }
     await drawStamps(page, ref, content.stamps, i, pages.length, fonts);
-  }
+  };
+  // With a job, each page is a step: the bar moves, the screen stays alive and Cancel works.
+  if (job) await job.each(pages, drawPage);
+  else for (let i = 0; i < pages.length; i++) await drawPage(pages[i], i);
   await createFields(doc, newFields, fonts);
   if (opts.flattenForms && doc.catalog.has(PDFName.of('AcroForm'))) {
     doc.getForm().flatten({ updateFieldAppearances: false });
   }
   if (opts.stripMetadata) stripMetadata(doc);
-  return savePdf(doc);
+  job?.detail('Writing the file');
+  const bytes = await savePdf(doc);
+  // Writing cannot be interrupted, so a Cancel pressed meanwhile counts now.
+  job?.signal.throwIfAborted();
+  return bytes;
 }
 
 async function composePages(doc: PDFDocument, docs: Map<string, PDFDocument>, baseId: string, pages: PageDescriptor[]): Promise<void> {

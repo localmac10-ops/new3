@@ -4,6 +4,7 @@ import { TOOLS } from '../../tools';
 import { setTool } from '../../store/uiStore';
 import { installApp, pwaLabel, usePwa } from '../../store/pwaStore';
 import { livePages } from '../../core/docContent';
+import { isNative } from '../../core/native';
 import type { SavedSession } from '../../core/storage';
 import { Button, cx, IconButton } from '../ui';
 
@@ -16,7 +17,7 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
   const crashed = drafts.find((d) => d.open && d.dirty);
   const recent = drafts.filter((d) => d !== crashed);
   return (
-    <main className="desk thin-scroll min-h-0 flex-1 overflow-y-auto">
+    <main className="desk thin-scroll min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-center gap-8 px-5 py-7 md:gap-12 md:px-10 md:py-12">
         <div className="grid items-center gap-7 md:grid-cols-[1.15fr_1fr] md:gap-14">
           <div className="order-2 min-w-0 md:order-1">
@@ -122,7 +123,7 @@ function PrivacyStrip() {
   const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE_INSTALL) === '1');
   return (
     <footer aria-label="Privacy" className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl bg-ink-900 px-4 py-3.5 text-[13px] text-fog-300 ring-1 ring-inset ring-line/8">
-      <p className="flex flex-1 basis-64 items-start gap-2.5"><ShieldCheck size={18} className="shrink-0 text-ok" aria-hidden /> No server, no account, no tracking. The browser stops this page from contacting any other address.</p>
+      <p className="flex flex-1 basis-64 items-start gap-2.5"><ShieldCheck size={18} className="shrink-0 text-ok" aria-hidden /> No server, no account, no tracking. {isNative() ? 'This app is blocked' : 'The browser stops this page'} from contacting any other address.</p>
       <p className="flex items-center gap-2" data-testid="pwa-status">
         <span aria-hidden className={cx('size-2 rounded-full', status === 'Offline Ready' || status === 'Offline Mode' ? 'bg-ok' : 'bg-ink-500')} />
         <span>{status}</span>

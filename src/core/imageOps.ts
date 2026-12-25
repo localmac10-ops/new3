@@ -336,3 +336,25 @@ export function dragCorner(c: CropBox, corner: CropCorner, x: number, y: number)
 export function turnCrop(c: CropBox): CropBox {
   return { x: 1 - (c.y + c.h), y: c.x, w: c.h, h: c.w };
 }
+
+/** The EXIF rotation tag of a JPEG, 1 to 8. 1 means upright, and also stands for "no tag". */
+export function jpegOrientation(jpeg: Uint8Array): number {
+  const v = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
+  if (jpeg.length < 4 || v.getUint16(0) !== 0xffd8) return 1;
+  // Walk the segments up to the image data. The tag lives in the first APP1 segment that starts with "Exif".
+  for (let p = 2; p + 4 <= jpeg.length && jpeg[p] === 0xff && jpeg[p + 1] !== 0xda; p += 2 + v.getUint16(p + 2)) {
+    if (jpeg[p + 1] !== 0xe1 || p + 18 > jpeg.length || v.getUint32(p + 4) !== 0x45786966) continue;
+    const tiff = p + 10;
+    const little = v.getUint16(tiff) === 0x4949;
+    const dir = tiff + v.getUint32(tiff + 4, little);
+    if (dir + 2 > jpeg.length) return 1;
+    const entries = v.getUint16(dir, little);
+    for (let e = dir + 2; e + 12 <= jpeg.length && e < dir + 2 + entries * 12; e += 12) {
+      if (v.getUint16(e, little) !== 0x0112) continue;
+      const turn = v.getUint16(e + 8, little);
+      return turn >= 1 && turn <= 8 ? turn : 1;
+    }
+    return 1;
+  }
+  return 1;
+}

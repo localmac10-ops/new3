@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
-import { applyScanFilter, binarize, estimateSkew, extractSignature, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew, dragCorner, FULL_CROP, turnCrop } from '../core/imageOps';
+import { applyScanFilter, binarize, estimateSkew, extractSignature, jpegOrientation, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew, dragCorner, FULL_CROP, turnCrop } from '../core/imageOps';
 
 const W = 400;
 const H = 500;
@@ -193,5 +193,34 @@ describe('image worker messages', () => {
   it('answers a failure with the same id', async () => {
     const blank = rgba(new Uint8Array(W * H).fill(230)).buffer as ArrayBuffer;
     expect(await ask({ ...size, op: 'SIGNATURE_CUTOUT', rgbaBuffer: blank })).toEqual({ id: '7', ok: false, error: expect.stringContaining('No ink found') });
+  });
+});
+
+/** The smallest JPEG start that carries a rotation tag: SOI, optional JFIF, EXIF with one entry, start of scan. */
+function taggedJpeg(turn: number, little: boolean, withJfif = false): Uint8Array {
+  const u16 = (n: number) => (little ? [n & 255, n >> 8] : [n >> 8, n & 255]);
+  const u32 = (n: number) => (little ? [...u16(n & 0xffff), ...u16(n >>> 16)] : [...u16(n >>> 16), ...u16(n & 0xffff)]);
+  const tiff = [...(little ? [0x49, 0x49] : [0x4d, 0x4d]), ...u16(42), ...u32(8), ...u16(1), ...u16(0x0112), ...u16(3), ...u32(1), ...u16(turn), 0, 0, ...u32(0)];
+  const exif = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+  const jfif = withJfif ? [0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0] : [];
+  return new Uint8Array([0xff, 0xd8, ...jfif, 0xff, 0xe1, (exif.length + 2) >> 8, (exif.length + 2) & 255, ...exif, 0xff, 0xda, 0, 2]);
+}
+
+describe('photo rotation tag', () => {
+  it('reads the tag in both byte orders, also behind a JFIF header', () => {
+    expect(jpegOrientation(taggedJpeg(6, true))).toBe(6);
+    expect(jpegOrientation(taggedJpeg(8, false))).toBe(8);
+    expect(jpegOrientation(taggedJpeg(3, false, true))).toBe(3);
+    expect(jpegOrientation(taggedJpeg(1, true))).toBe(1);
+  });
+
+  it('treats a missing, broken or cut-off tag as upright', () => {
+    expect(jpegOrientation(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2]))).toBe(1);
+    expect(jpegOrientation(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe(1);
+    expect(jpegOrientation(new Uint8Array(0))).toBe(1);
+    expect(jpegOrientation(taggedJpeg(9, true))).toBe(1);
+    const whole = taggedJpeg(6, true);
+    // The entry ends at byte 34: any cut before that has no complete tag.
+    for (let n = 2; n < 34; n++) expect(jpegOrientation(whole.subarray(0, n))).toBe(1);
   });
 });

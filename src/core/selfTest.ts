@@ -2,6 +2,7 @@
 import type { OcrLang } from '../types/workers';
 import { startOcr, stopOcr } from '../workers/ocr';
 import { deleteBlob, getBytes, getModel, listModels, putBlob } from './storage';
+import { isNative } from './native';
 
 export interface SelfCheck {
   label: string;
@@ -13,12 +14,43 @@ export const OCR_MODELS = ['/tessdata/eng.traineddata.gz', '/tessdata/hin.traine
 const FONTS = ['/fonts/NotoSans-Regular.ttf', '/fonts/NotoSansDevanagari-Regular.ttf'];
 const OCR_ENGINE = ['worker.min.js', 'tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js'].map((f) => `/tesseract/${f}`);
 
-const cached = async (url: string) => Boolean(await caches.match(url, { ignoreVary: true }));
+// No cache storage (an insecure address, a private window that blocks it) counts as nothing stored.
+const cached = async (url: string) => typeof caches !== 'undefined' && Boolean(await caches.match(url, { ignoreVary: true }).catch(() => undefined));
 
 async function missing(urls: string[]): Promise<string[]> {
   const out = [];
   for (const u of urls) if (!(await cached(u))) out.push(u);
   return out;
+}
+
+/** Android app: fetches a file of the app package to the end. True when it really arrived. */
+async function answers(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok || !res.body) return false;
+    // A server that sends the start page for a missing file must not pass.
+    if (!url.endsWith('.html') && res.headers.get('content-type')?.includes('text/html')) return false;
+    const reader = res.body.getReader();
+    let bytes = 0;
+    for (let part = await reader.read(); !part.done; part = await reader.read()) bytes += part.value.length;
+    return bytes > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The files that did not answer. Six at a time: they are local, so this takes a moment, not a download. */
+async function unanswered(urls: string[]): Promise<string[]> {
+  const gone: string[] = [];
+  let next = 0;
+  const lane = async () => {
+    while (next < urls.length) {
+      const url = urls[next++];
+      if (!(await answers(url))) gone.push(url);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, lane));
+  return gone;
 }
 
 async function check(label: string, run: () => Promise<string>): Promise<SelfCheck> {
@@ -35,7 +67,9 @@ export async function storedLanguages(): Promise<OcrLang[]> {
   return (['eng', 'hin'] as const).filter((l) => have.has(`/tessdata/${l}.traineddata.gz`));
 }
 
+/** In a browser: models in IndexedDB, engine in the service worker cache. In the Android app all of it ships in the package. */
 export async function ocrPackReady(): Promise<boolean> {
+  if (isNative()) return (await unanswered([...OCR_MODELS, ...OCR_ENGINE])).length === 0;
   const have = new Set(await listModels());
   if (!OCR_MODELS.every((m) => have.has(m))) return false;
   // tesseract.js loads one core, picked for this CPU.
@@ -50,9 +84,28 @@ export async function downloadOcrPack(step: (text: string) => void): Promise<voi
   for (const f of FONTS) await getModel(f);
 }
 
+/** Android app: there is no cache to ask. Every build file and font is read from the app package instead. */
+async function appFilesInPackage(): Promise<string> {
+  const res = await fetch('/asset-manifest.json', { cache: 'no-store' }).catch(() => null);
+  if (!res?.ok) throw new Error('The file list is missing from the app. Install Redline again.');
+  const list = ['/index.html', ...((await res.json()) as { assets: string[] }).assets];
+  const gone = await unanswered(list);
+  if (gone.length) throw new Error(`${gone.length} of ${list.length} files are missing from the app. Install Redline again.`);
+  return `Read all ${list.length} files from the app.`;
+}
+
+/** Android app: nothing to download, so the proof is an engine that starts with both languages. */
+async function ocrStarts(): Promise<string> {
+  if (!(await ocrPackReady())) throw new Error('OCR files are missing from the app. Install Redline again.');
+  await startOcr('eng+hin', () => undefined);
+  stopOcr();
+  return 'Started the engine with Hindi and English.';
+}
+
 export async function runSelfTest(): Promise<SelfCheck[]> {
+  const native = isNative();
   return [
-    await check('App files stored', async () => {
+    native ? await check('App files in place', appFilesInPackage) : await check('App files stored', async () => {
       if (!navigator.serviceWorker?.controller) throw new Error('The offline helper is not active yet. Reload once while online.');
       const res = await caches.match('/asset-manifest.json') ?? await fetch('/asset-manifest.json').catch(() => null);
       if (!res?.ok) throw new Error('The file list is missing. Reload once while online.');
@@ -87,7 +140,7 @@ export async function runSelfTest(): Promise<SelfCheck[]> {
       }
       return 'Created a page and read its text back.';
     }),
-    await check('OCR pack stored', async () => {
+    native ? await check('OCR works', ocrStarts) : await check('OCR pack stored', async () => {
       if (!(await ocrPackReady())) throw new Error('Not downloaded. Get it below to use OCR offline.');
       return 'Hindi and English are on this device.';
     }),

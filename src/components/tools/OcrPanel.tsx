@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CircleCheck, CloudDownload, Copy, Download, ScanText } from 'lucide-react';
 import type { OcrLanguage } from '../../types/pdf';
 import type { OcrLang } from '../../types/workers';
@@ -8,6 +8,7 @@ import { attempt, downloadBlob, ocrCurrent } from '../../store/session';
 import { toast, useUi } from '../../store/uiStore';
 import { parseRanges } from '../../core/pageOrder';
 import { storedLanguages } from '../../core/selfTest';
+import { isNative } from '../../core/native';
 import { useAsync, useProfile } from '../hooks';
 import { Button, Hint, inputClass, Labeled, Segmented, Slider, Toggle } from '../ui';
 
@@ -28,6 +29,8 @@ export default function OcrPanel() {
   const [out, setOut] = useState<OcrOutcome | null>(null);
   const [runs, setRuns] = useState(0);
   const stored = useAsync(storedLanguages, [runs]);
+  const textBox = useRef<HTMLTextAreaElement>(null);
+  const native = isNative();
 
   const run = async () => {
     setOut(null);
@@ -51,12 +54,13 @@ export default function OcrPanel() {
       {stored && (
         <ul className="space-y-1.5 text-[13px]" aria-label="Language data">
           {MODELS[lang].map((l) => {
-            const ready = stored.includes(l);
+            // The Android app carries both models in its package.
+            const ready = native || stored.includes(l);
             const Icon = ready ? CircleCheck : CloudDownload;
             return (
               <li key={l} data-stored={ready} className="flex items-center gap-2 text-fog-300">
                 <Icon size={15} className={ready ? 'text-ok' : 'text-fog-400'} aria-hidden />
-                {LANG_NAME[l]}: {ready ? 'stored on this device' : 'downloads once, then works offline'}
+                {LANG_NAME[l]}: {native ? 'included in the app' : ready ? 'stored on this device' : 'downloads once, then works offline'}
               </li>
             );
           })}
@@ -72,17 +76,28 @@ export default function OcrPanel() {
       {out && out.pagesDone > 0 && (
         <div className="space-y-3 border-t border-line/6 pt-4">
           <p className="text-[13px] text-fog-300">Average confidence {Math.round(out.confidence)}%{out.pagesSkipped > 0 && `, ${out.pagesSkipped} page${out.pagesSkipped === 1 ? '' : 's'} skipped`}</p>
-          <textarea readOnly rows={8} aria-label="Recognised text" className="thin-scroll w-full rounded-lg bg-ink-950 p-3 text-sm leading-relaxed ring-1 ring-inset ring-line/8" value={out.text} />
+          <textarea ref={textBox} readOnly rows={8} aria-label="Recognised text" className="thin-scroll w-full rounded-lg bg-ink-950 p-3 text-sm leading-relaxed ring-1 ring-inset ring-line/8" value={out.text} />
           <div className="flex gap-2">
             <Button icon={Copy} className="flex-1" onClick={() => void attempt(async () => {
-              await navigator.clipboard.writeText(out.text);
+              await copyText(out.text, textBox.current);
               toast('Text copied.', 'success');
             })}>Copy all</Button>
-            <Button icon={Download} className="flex-1" onClick={() => downloadBlob(new Blob([out.text], { type: 'text/plain;charset=utf-8' }), `${name}.txt`)}>Download .txt</Button>
+            <Button icon={Download} className="flex-1" onClick={() => void downloadBlob(new Blob([out.text], { type: 'text/plain;charset=utf-8' }), `${name}.txt`)}>{native ? 'Save .txt' : 'Download .txt'}</Button>
           </div>
         </div>
       )}
       <Hint>Runs on this device. Tables, handwriting and very blurry photos may come out wrong, so check names and numbers.</Hint>
     </>
   );
+}
+
+/** Some WebViews refuse the clipboard API. Copying the selection of a text field still works there. */
+async function copyText(text: string, field: HTMLTextAreaElement | null): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    field?.select();
+    if (!field || !document.execCommand('copy')) throw new Error('Copying is blocked here. Select the text and copy it by hand.');
+    field.setSelectionRange(0, 0);
+  }
 }

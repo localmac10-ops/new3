@@ -97,7 +97,8 @@ async function cacheFirst(request, cacheName) {
 async function navigate(request) {
   try {
     const res = await fetch(request);
-    if (res.ok) {
+    // A direct visit to another file of the app (a font, the manifest) must not replace the start page.
+    if (res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
       const copy = res.clone();
       const cache = await caches.open(SHELL);
       await cache.put('/index.html', copy).catch(() => undefined);

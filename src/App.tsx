@@ -7,7 +7,9 @@ import { TopBar } from './components/layout/TopBar';
 import { EmptyDropzone } from './components/viewer/EmptyDropzone';
 import { JobOverlay, PasswordDialog, Toasts } from './components/layout/Feedback';
 import { useKeyboardInset } from './components/hooks';
-import { Button, Modal } from './components/ui';
+import { Button, Modal, useBackToClose } from './components/ui';
+import { isNative, onIncoming, takeIncoming } from './core/native';
+import { jobStore, whenIdle } from './workers/jobQueue';
 
 const Workspace = lazy(() => import('./components/layout/Workspace'));
 const MemoryHud = lazy(() => import('./components/layout/MemoryHud'));
@@ -21,7 +23,8 @@ async function withSession(run: (s: typeof import('./store/session')) => Promise
     await run(await import('./store/session'));
   } catch (err) {
     console.error(err);
-    toast('This part of Redline is not on the device yet. Connect once and try again.', 'error');
+    // The Android app has every part in its package, so a connection would not help.
+    toast(isNative() ? 'This part of Redline could not be loaded. Close the app and open it again.' : 'This part of Redline is not on the device yet. Connect once and try again.', 'error');
   }
 }
 const open = (files: File[], mode: 'open' | 'append') => withSession((s) => s.openFiles(files, mode));
@@ -45,11 +48,12 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   useKeyboardInset();
 
-  /** With a document already open, ask what the new files are for. */
-  const receive = useCallback((files: File[]) => {
+  /** With a document already open, ask what the new files are for. Settles once files that opened right away are open. */
+  const receive = useCallback(async (files: File[]): Promise<void> => {
     if (files.length === 0) return;
-    if (docStore.get().content) setWaiting(files);
-    else void open(files, 'open');
+    // Files that arrive while the question is still up join it instead of replacing the first ones.
+    if (docStore.get().content) setWaiting((before) => [...(before ?? []), ...files]);
+    else await open(files, 'open');
   }, []);
   const pick = useCallback((accept = ACCEPT) => {
     if (!picker.current) return;
@@ -77,6 +81,32 @@ export function App() {
       if (p.files?.length) void Promise.all(p.files.map((f) => f.getFile())).then(receive, () => toast('That file could not be opened.', 'error'));
     });
   }, [receive]);
+
+  // Android app: files other apps hand over ("Open with", "Share"), at start and whenever the app shell announces more.
+  // One batch at a time, and only after running jobs have ended, so the choice between opening and asking is made on settled ground.
+  useEffect(() => {
+    if (!isNative()) return;
+    let queue: Promise<void> = Promise.resolve();
+    const pull = () => {
+      queue = queue.then(async () => {
+        const { files, unreadable } = await takeIncoming();
+        if (unreadable.length) toast(`${unreadable.join(', ')} could not be read. Send ${unreadable.length === 1 ? 'it' : 'them'} to Redline again.`, 'error');
+        await whenIdle();
+        await receive(files);
+      }).catch((err: unknown) => {
+        console.warn(err);
+        toast('The file sent to Redline could not be read. Send it again.', 'error');
+      });
+    };
+    pull();
+    return onIncoming(pull);
+  }, [receive]);
+
+  // Android app: Back leaves the document for the start screen, after every sheet and dialog has closed. The next Back leaves the app.
+  useBackToClose(isNative() && hasDoc, () => {
+    // Not in the middle of a job: its result belongs to the document it started with.
+    if (!jobStore.get().job) void withSession((s) => s.goHome());
+  }, true);
 
   // Settings can delete drafts, so look again whenever a dialog closes.
   useEffect(() => {
@@ -144,7 +174,7 @@ export function App() {
         if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setDragging(false);
-        receive([...e.dataTransfer.files]);
+        void receive([...e.dataTransfer.files]);
       }}
     >
       <TopBar onOpen={pickAny} onHome={() => void withSession((s) => s.goHome())} />
@@ -166,7 +196,7 @@ export function App() {
         onChange={(e) => {
           const files = [...(e.target.files ?? [])];
           e.target.value = '';
-          receive(files);
+          void receive(files);
         }}
       />
       {dragging && (
@@ -174,6 +204,12 @@ export function App() {
           <p className="rounded-2xl border-2 border-dashed border-red-line px-10 py-8 text-xl font-semibold">Drop PDFs or images</p>
         </div>
       )}
+      <Suspense>
+        {modal === 'scan' && <CameraScannerModal />}
+        {modal === 'settings' && <SettingsModal />}
+        {modal === 'export' && hasDoc && <ExportModal />}
+      </Suspense>
+      {/* After the dialogs: it must lie on top of an open one, and Back must close what the user sees. */}
       {waiting && (
         <Modal title="A document is already open" onClose={() => setWaiting(null)} footer={
           <>
@@ -186,11 +222,6 @@ export function App() {
           </p>
         </Modal>
       )}
-      <Suspense>
-        {modal === 'scan' && <CameraScannerModal />}
-        {modal === 'settings' && <SettingsModal />}
-        {modal === 'export' && hasDoc && <ExportModal />}
-      </Suspense>
       <PasswordDialog />
       <JobOverlay />
       <Toasts />

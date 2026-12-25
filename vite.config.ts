@@ -32,10 +32,12 @@ function offlineShell(): Plugin {
       const decoders = readdirSync('public/pdfjs', { recursive: true, withFileTypes: true })
         .filter((f) => f.isFile() && !/LICENSE/.test(f.name))
         .map((f) => `/${f.parentPath.replaceAll('\\', '/').replace('public/', '')}/${f.name}`);
+      // Unicode fonts too: the first Hindi or rupee edit may happen in Airplane Mode.
+      const fonts = readdirSync('public/fonts').filter((f) => f.endsWith('.ttf')).map((f) => `/fonts/${f}`);
       const version = (pkg: string) => JSON.parse(readFileSync(`node_modules/${pkg}/package.json`, 'utf8')).version as string;
       // These files keep their names between releases, so the service worker needs to know when they changed.
       const runtime = `pdfjs ${version('pdfjs-dist')}, tesseract ${version('tesseract.js')}/${version('tesseract.js-core')}`;
-      this.emitFile({ type: 'asset', fileName: 'asset-manifest.json', source: JSON.stringify({ runtime, assets: [...built, ...decoders] }) });
+      this.emitFile({ type: 'asset', fileName: 'asset-manifest.json', source: JSON.stringify({ runtime, assets: [...built, ...decoders, ...fonts] }) });
     },
   };
 }

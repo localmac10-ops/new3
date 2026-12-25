@@ -7,6 +7,7 @@ import { setTool, toast } from '../../store/uiStore';
 import { runJob } from '../../workers/jobQueue';
 import { livePages } from '../../core/docContent';
 import { deleteDeltas, duplicateDeltas, nudgePages, rotateDeltas } from '../../core/pageOrder';
+import { isNative } from '../../core/native';
 import type { OutputFile } from '../../core/organizerEngine';
 import { hasNumbers } from '../../core/stampLayout';
 import type { NumberPosition, StampConfig } from '../../types/pdf';
@@ -31,12 +32,12 @@ export function OrganizerPanel() {
     commit('Delete pages', deleteDeltas(selected));
     organizeStore.set({ selected: new Set() });
   };
+  // The file is handed over after the job, so the Android save picker never sits under a progress card.
   const deliver = (title: string, make: (e: typeof import('../../core/organizerEngine'), job: Parameters<Parameters<typeof runJob>[1]>[0]) => Promise<OutputFile>) =>
-    attempt(() => runJob(title, async (job) => {
-      const out = await make(await import('../../core/organizerEngine'), job);
-      downloadBlob(out.blob, out.name);
-      toast(`Saved ${out.name}`, 'success');
-    }));
+    attempt(async () => {
+      const out = await runJob(title, async (job) => make(await import('../../core/organizerEngine'), job));
+      await downloadBlob(out.blob, out.name, true);
+    });
 
   return (
     <>
@@ -72,7 +73,7 @@ export function OrganizerPanel() {
           const c = requireContent();
           if (countMarks(c)) throw new Error('Apply or remove the redaction marks first.');
           return e.splitPdf(c, readSource, split === 'ranges' ? e.parseRanges(ranges, count) : e.everyN(count, every), name, job);
-        })}>Split and download</Button>
+        })}>{isNative() ? 'Split and save' : 'Split and download'}</Button>
       </section>
 
       <section className="space-y-3 border-t border-line/6 pt-4">
@@ -90,10 +91,7 @@ export function OrganizerPanel() {
 async function exportImages(format: 'jpeg' | 'png', name: string, selected: Set<string>): Promise<void> {
   const { exportPageImages } = await import('../../store/session');
   const out = await exportPageImages(format, name, selected);
-  if (out) {
-    downloadBlob(out.blob, out.name);
-    toast(`Saved ${out.name}`, 'success');
-  }
+  if (out) await downloadBlob(out.blob, out.name, true);
 }
 
 /* ---------- Stamp ---------- */

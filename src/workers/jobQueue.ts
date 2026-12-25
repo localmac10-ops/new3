@@ -13,7 +13,11 @@ export const jobStore = createStore<{ job: JobState | null }>({ job: null });
 let tail: Promise<unknown> = Promise.resolve();
 let controller: AbortController | null = null;
 
-export const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 16));
+/** Settles once every job queued so far has ended, however it ended. */
+export const whenIdle = (): Promise<unknown> => tail;
+
+const FRAME_MS = 16;
+export const yieldToUi = () => new Promise<void>((r) => setTimeout(r, FRAME_MS));
 /** A worker died, almost always for lack of memory. Doing the same step again with fewer pixels may work. */
 export class WorkerCrashed extends Error {}
 export const isAbort = (e: unknown) => (e as { name?: string } | null)?.name === 'AbortError';
@@ -47,11 +51,15 @@ export function runJob<R>(title: string, work: (ctx: JobContext) => Promise<R>):
         async each(items, step) {
           const out = [];
           patch({ done: 0, total: items.length });
+          let rested = performance.now();
           for (let i = 0; i < items.length; i++) {
             own.signal.throwIfAborted();
             out.push(await step(items[i], i));
             patch({ done: i + 1 });
+            // Heavy steps rest after each one. Steps that take no time share a rest, or a thousand empty pages would cost 16 seconds.
+            if (performance.now() - rested < FRAME_MS) continue;
             await yieldToUi();
+            rested = performance.now();
           }
           own.signal.throwIfAborted();
           return out;

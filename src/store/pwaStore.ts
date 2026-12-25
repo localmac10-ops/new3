@@ -1,4 +1,5 @@
 import { createStore, useStore } from './createStore';
+import { isNative } from '../core/native';
 
 interface InstallPrompt extends Event {
   prompt(): Promise<void>;
@@ -6,14 +7,14 @@ interface InstallPrompt extends Event {
 
 interface PwaState {
   online: boolean;
-  /** 'ready' once the whole app shell is cached. */
+  /** 'ready' once the whole app shell is cached. The Android app is ready from the start: every file is in its package. */
   shell: 'unsupported' | 'syncing' | 'ready';
   installPrompt: InstallPrompt | null;
 }
 
 export const pwaStore = createStore<PwaState>({
   online: navigator.onLine,
-  shell: 'serviceWorker' in navigator ? 'syncing' : 'unsupported',
+  shell: isNative() ? 'ready' : 'serviceWorker' in navigator ? 'syncing' : 'unsupported',
   installPrompt: null,
 });
 export const usePwa = <R,>(select: (s: PwaState) => R): R => useStore(pwaStore, select);
@@ -46,13 +47,17 @@ export async function installApp(): Promise<void> {
 }
 
 export function startPwa(): void {
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    pwaStore.set({ installPrompt: e as InstallPrompt });
-  });
-  window.addEventListener('appinstalled', () => pwaStore.set({ installPrompt: null }));
+  // The Android app carries every file in its package: nothing to install, no service worker.
+  const native = isNative();
+  if (!native) {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      pwaStore.set({ installPrompt: e as InstallPrompt });
+    });
+    window.addEventListener('appinstalled', () => pwaStore.set({ installPrompt: null }));
+  }
   window.addEventListener('offline', () => pwaStore.set({ online: false }));
-  if (!('serviceWorker' in navigator)) {
+  if (native || !('serviceWorker' in navigator)) {
     window.addEventListener('online', () => pwaStore.set({ online: true }));
     return;
   }

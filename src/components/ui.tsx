@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { X, type LucideIcon } from 'lucide-react';
+import { backLayers, isNative, onBack } from '../core/native';
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
@@ -161,7 +162,11 @@ export const Hint = ({ children }: { children: ReactNode }) => <p className="tex
  * Pressing Back (Android button or gesture) closes the topmost layer instead of leaving the app.
  * One spare history entry exists while anything is open. It is settled after React has finished,
  * so swapping one panel for another does not fight with the asynchronous history.back().
+ * The Android app does not use history: a WebView ignores entries added without a touch, so Back could leave the app
+ * with a panel open. There the page tells the app shell how many layers are open and gets Back as an event.
  */
+const viaAppShell = isNative();
+let told = 0;
 const layers: { close(): void }[] = [];
 let guarded = false;
 let ignorePop = false;
@@ -171,6 +176,10 @@ function settle(): void {
   settling = true;
   setTimeout(() => {
     settling = false;
+    if (viaAppShell) {
+      if (told !== layers.length) backLayers((told = layers.length));
+      return;
+    }
     if (layers.length > 0 && !guarded) {
       history.pushState({ redlineLayer: true }, '');
       guarded = true;
@@ -181,7 +190,14 @@ function settle(): void {
     }
   });
 }
+if (viaAppShell) {
+  onBack(() => {
+    layers[layers.length - 1]?.close();
+    settle();
+  });
+}
 window.addEventListener('popstate', () => {
+  if (viaAppShell) return;
   if (ignorePop) {
     ignorePop = false;
     settle(); // a layer may have opened while going back
@@ -192,13 +208,15 @@ window.addEventListener('popstate', () => {
   layers[layers.length - 1]?.close();
   settle();
 });
-export function useBackToClose(open: boolean, close: () => void): void {
+export function useBackToClose(open: boolean, close: () => void, below = false): void {
   const latest = useRef(close);
   latest.current = close;
   useEffect(() => {
     if (!open) return;
     const layer = { close: () => latest.current() };
-    layers.push(layer);
+    // `below` is for the screen under every sheet and dialog: it closes last, whenever it registered.
+    if (below) layers.unshift(layer);
+    else layers.push(layer);
     settle();
     return () => {
       const i = layers.indexOf(layer);
@@ -256,7 +274,8 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
           <h2 className="text-base font-semibold">{title}</h2>
           <IconButton icon={X} label="Close" onClick={onClose} />
         </header>
-        <div className="thin-scroll space-y-5 overflow-y-auto px-5 pb-5">{children}</div>
+        {/* Without a footer the content itself has to stay clear of the system's navigation bar. */}
+        <div className={cx('thin-scroll space-y-5 overflow-y-auto px-5', footer ? 'pb-5' : 'pb-[max(1.25rem,env(safe-area-inset-bottom))]')}>{children}</div>
         {footer && <footer className="flex gap-2 border-t border-line/6 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{footer}</footer>}
       </div>
     </div>

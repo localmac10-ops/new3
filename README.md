@@ -40,6 +40,31 @@ npm run test:e2e                       # builds, then runs at 375Ã—812 and 1440Ã
 
 Upload `dist/` to any static host. Serve it over HTTPS (service workers and the camera need it) and from the root of a domain or subdomain, because the app's paths start at `/`. The first visit loads about 100 kB, compressed; PDF engines load when a file is opened, and the OCR pack (about 7 MB) downloads only when asked for.
 
+## Android app
+
+The same build runs as an Android app (Android 8 or later) through a thin Capacitor shell in `android/`. The app scans documents with the camera, opens PDFs and images from the file picker, and takes them from other apps through "Open with" and "Share". Saving opens the system "save as" picker; sharing opens the system share sheet.
+
+What differs from the browser:
+
+- Every file ships inside the app, including both OCR languages and the fonts. There is no service worker and nothing to download.
+- Android backup and device transfer are switched off for the app, so documents, drafts and signatures stay on the device. Uninstalling the app deletes them.
+- The app asks for the camera only when the scanner opens. It declares the internet permission because Android's WebView needs it to load the app from its own package; the app makes no network requests.
+- Back closes the open panel, then returns to the start screen, then leaves the app.
+
+Build it (needs Node 24 for the Capacitor CLI, JDK 21 and the Android SDK with `platforms;android-37.0` and `build-tools;36.0.0`):
+
+```sh
+npm run android:sync                               # web build, copied into android/
+cd android
+./gradlew :app:testDebugUnitTest                   # JVM tests of the file rules
+./gradlew :app:assembleDebug                       # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleRelease                     # app/build/outputs/apk/release/
+```
+
+A release build is signed when `REDLINE_KEYSTORE` (absolute path), `REDLINE_KEYSTORE_PASSWORD`, `REDLINE_KEY_ALIAS` and `REDLINE_KEY_PASSWORD` are set, as environment variables or `-P` properties. Without them the result is `app-release-unsigned.apk`, which Android does not install. Keep the keystore out of the repository and do not lose it: Android only installs an update that is signed with the same key.
+
+`npm run android:icons` draws the launcher icons again from `public/icons`.
+
 ## Good to know
 
 - **Editing text covers the old words, it does not delete them.** The original text stays in the file under the replacement. To remove something secret, use Redact.
@@ -59,7 +84,8 @@ src/types       the shared data contract
 src/store       document state with undo, session, preferences, UI state
 src/components  interface: layout, viewer, tools, settings
 src/tests       unit tests
-e2e             browser tests
+e2e             browser tests, also of the Android bridge with a stand-in app shell
+android         Android app shell: file plugin, manifest, icons
 scripts         copies the pdf.js and Tesseract files into public/, draws the icons
 ```
 

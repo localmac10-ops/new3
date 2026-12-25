@@ -1,6 +1,7 @@
 import { decodePDFRawStream, PDFArray, PDFDict, PDFName, PDFNumber, PDFPageLeaf, PDFRawStream, PDFRef, PDFStream, type PDFContext, type PDFDocument, type PDFObject } from 'pdf-lib';
 import type { CompressionPreset } from '../types/pdf';
 import { disposeCanvas } from './canvasPool';
+import { clampCanvasSize, getProfile } from './deviceTier';
 import { grayToRgba, toGray } from './imageOps';
 import { canvasToBlob } from './pdfLoader';
 import { loadPdf, N, savePdf } from './pdfOps';
@@ -335,7 +336,8 @@ async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number;
   // Never enlarge. Images hardly over the target keep their pixels and only change quality.
   const k = Math.min(1, Math.max((shown.w / 72) * dpi / w, (shown.h / 72) * dpi / h));
   const scale = k > 0.9 ? 1 : k;
-  const [nw, nh] = [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))];
+  // A poster-sized page can ask for more pixels than a small phone can hold.
+  const { w: nw, h: nh } = clampCanvasSize(Math.round(w * scale), Math.round(h * scale), getProfile().maxCanvasPixels);
   const canvas = document.createElement('canvas');
   try {
     canvas.width = nw;

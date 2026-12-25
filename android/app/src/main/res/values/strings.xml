@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Redline</string>
+    <string name="title_activity_main">Redline</string>
+    <string name="package_name">app.redline.pdfstudio</string>
+    <string name="custom_url_scheme">app.redline.pdfstudio</string>
+
+    <!-- Shown as toasts, when there is no page to show the message. -->
+    <string name="saved">Saved %1$s.</string>
+    <string name="page_restarted">Redline had to start again, most likely because memory ran out. Your document is on the start screen as it was last autosaved.</string>
+    <string name="page_lost_again">Redline stopped twice in a row and was closed. Open it again to carry on; your document is on the start screen as it was last autosaved.</string>
+    <plurals name="incoming_unreadable">
+        <item quantity="one">Redline could not read %1$d file it was given.</item>
+        <item quantity="other">Redline could not read %1$d files it was given.</item>
+    </plurals>
+    <plurals name="incoming_unsupported">
+        <item quantity="one">Redline opens PDFs and images only. %1$d file was skipped.</item>
+        <item quantity="other">Redline opens PDFs and images only. %1$d files were skipped.</item>
+    </plurals>
+</resources>

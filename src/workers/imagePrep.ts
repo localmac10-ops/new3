@@ -1,6 +1,7 @@
 import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
 import { disposeCanvas } from '../core/canvasPool';
 import { canvasToBlob } from '../core/pdfLoader';
+import { isNative } from '../core/native';
 import { WorkerCrashed } from './jobQueue';
 
 export type ImagePrepResult = Extract<ImagePrepResponse, { ok: true }>;
@@ -53,7 +54,7 @@ export function runImagePrep(img: ImageData, task: Task, signal?: AbortSignal): 
 /** Reads the pixels and frees the canvas in the same step. */
 export function takePixels(canvas: HTMLCanvasElement): ImageData {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('The browser is out of canvas memory. Close other tabs and try again.');
+  if (!ctx) throw new Error(isNative() ? 'Redline is out of image memory. Close other apps and try again.' : 'The browser is out of canvas memory. Close other tabs and try again.');
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
   disposeCanvas(canvas);
   return data;

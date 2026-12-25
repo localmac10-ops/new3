@@ -1,0 +1,22 @@
+{
+  "appId": "app.redline.pdfstudio",
+  "appName": "Redline",
+  "webDir": "dist",
+  "loggingBehavior": "none",
+  "android": {
+    "backgroundColor": "#0b0f17",
+    "minWebViewVersion": 111
+  },
+  "plugins": {
+    "CapacitorCookies": {
+      "disabled": true
+    },
+    "CapacitorHttp": {
+      "disabled": true
+    },
+    "SystemBars": {
+      "style": "DARK",
+      "initialViewportFitValueHint": "cover"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleCheck, CircleX, Download, PlayCircle, Share, SquarePlus, Trash2 } from 'lucide-react';
 import { setTierOverride } from '../../core/deviceTier';
+import { isNative } from '../../core/native';
 import type { TierOverride } from '../../types/pdf';
 import { clearModels, getBlob, getStorageEstimate, listDrafts, listModels, listSignatures } from '../../core/storage';
 import { docStore, referencedBlobKeys } from '../../store/documentStore';
@@ -21,7 +22,7 @@ export default function SettingsModal() {
       <Storage />
       <section className="border-t border-line/6 pt-4">
         <Hint>
-          Redline has no server, account or analytics. The browser is told to block every other address, so files cannot be sent anywhere.
+          Redline has no server, account or analytics. {isNative() ? 'The app' : 'The browser'} is told to block every other address, so files cannot be sent anywhere.
           Built on pdf.js, pdf-lib, Tesseract.js and the Noto fonts.
         </Hint>
       </section>
@@ -80,7 +81,12 @@ function Offline() {
       setBusy(false);
     }
   };
-  const test = async () => setChecks(await (await import('../../core/selfTest')).runSelfTest());
+  const native = isNative();
+  const test = async () => {
+    const { runSelfTest } = await import('../../core/selfTest');
+    // The Android app reads every file and starts the OCR engine, which takes a few seconds: show that it is busy.
+    setChecks(await (native ? runJob('Checking the app', runSelfTest) : runSelfTest()));
+  };
   return (
     <section>
       <Title>Offline use</Title>
@@ -97,12 +103,17 @@ function Offline() {
       )}
       <div className="grid gap-2 md:grid-cols-2">
         <Button icon={PlayCircle} disabled={busy} onClick={() => void guard(test)}>Verify offline readiness</Button>
-        <Button icon={Download} disabled={busy} onClick={() => void guard(async () => {
-          const { downloadOcrPack } = await import('../../core/selfTest');
+        {/* The Android app has the OCR files in its package: there is nothing to get. */}
+        {!native && <Button icon={Download} disabled={busy} onClick={() => void guard(async () => {
+          // The engine files are kept by the offline helper. Without it, a download would be gone on the next visit.
+          if (!navigator.serviceWorker?.controller) throw new Error('The offline helper is not active yet. Reload once while online.');
+          const { downloadOcrPack, ocrPackReady } = await import('../../core/selfTest');
           await runJob('Getting the OCR pack', (job) => downloadOcrPack(job.detail));
+          // Full or blocked storage drops the files without an error, so look before claiming success.
+          if (!(await ocrPackReady())) throw new Error('The OCR pack could not be stored on this device. Free some space, reload and try again.');
           toast('OCR now works offline.', 'success');
           if (checks) await test();
-        })}>Get OCR pack (7 MB)</Button>
+        })}>Get OCR pack</Button>}
       </div>
       {canInstall && <Button tone="primary" className="mt-2" wide onClick={() => void installApp()}>Install App</Button>}
       {isIOSSafari && !isStandalone() && (
@@ -134,11 +145,11 @@ function Storage() {
     <section>
       <Title>Storage</Title>
       <dl className="rounded-xl bg-ink-950 px-4 py-2 ring-1 ring-inset ring-line/6" data-testid="storage">
-        <Row label="Used by Redline" value={info.quota ? `${formatBytes(info.usage)} of ${formatBytes(info.quota)}` : 'Not reported by this browser'} />
+        <Row label="Used by Redline" value={info.quota ? `${formatBytes(info.usage)} of ${formatBytes(info.quota)}` : isNative() ? 'Not reported by this device' : 'Not reported by this browser'} />
         <Row label="Open document and undo copies" value={formatBytes(info.doc)} />
         <Row label="Other drafts" value={String(info.drafts)} />
-        <Row label="Hindi OCR" value={info.models.some((m) => m.includes('/hin.')) ? 'Stored' : 'Not stored'} />
-        <Row label="English OCR" value={info.models.some((m) => m.includes('/eng.')) ? 'Stored' : 'Not stored'} />
+        <Row label="Hindi OCR" value={ocrState(info.models, 'hin')} />
+        <Row label="English OCR" value={ocrState(info.models, 'eng')} />
         <Row label="Saved signatures" value={String(info.signatures)} />
       </dl>
       <div className="mt-3 grid gap-2 md:grid-cols-2">
@@ -152,6 +163,10 @@ function Storage() {
     </section>
   );
 }
+
+/** The Android app carries the models in its package and only copies them here on first use. */
+const ocrState = (models: string[], lang: string) =>
+  models.some((m) => m.includes(`/${lang}.`)) ? 'Stored' : isNative() ? 'In the app' : 'Not stored';
 
 async function clearDrafts(): Promise<void> {
   try {

@@ -2,7 +2,8 @@ import { PDFDocument } from 'pdf-lib';
 import type { Rotation, ScanFilter } from '../types/pdf';
 import { clampCanvasSize, getProfile } from './deviceTier';
 import { disposeCanvas } from './canvasPool';
-import type { CropBox } from './imageOps';
+import { jpegOrientation, type CropBox } from './imageOps';
+import { isNative } from './native';
 import { canvasToBlob } from './pdfLoader';
 import { savePdf } from './pdfOps';
 import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
@@ -31,7 +32,7 @@ export interface ScanPage {
 }
 
 export async function openCamera(): Promise<MediaStream> {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Live camera is not available in this browser.');
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error(isNative() ? 'Live camera is not available on this device. Choose images instead.' : 'Live camera is not available in this browser.');
   try {
     return await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -39,6 +40,8 @@ export async function openCamera(): Promise<MediaStream> {
     });
   } catch (err) {
     const denied = (err as Error).name === 'NotAllowedError';
+    // In the Android app "Take photo" needs the same permission, so it is no way round a refusal.
+    if (denied && isNative()) throw new Error('Redline may not use the camera. Allow it in Android settings under Apps, Redline, Permissions, or choose images instead.');
     throw new Error(denied ? 'Camera permission was refused. Use "Take photo" instead.' : 'No camera could be opened. Use "Take photo" instead.');
   }
 }
@@ -117,7 +120,10 @@ export async function imagesToPdf(images: Blob[], paper: PaperSize, job: JobCont
   await job.each(images, async (blob, i) => {
     job.detail(`Image ${i + 1}`);
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    const jpeg = blob.type === 'image/jpeg' ? bytes : new Uint8Array(await (await normalizePhoto(blob)).arrayBuffer());
+    // PDF viewers ignore the rotation tag of a phone photo, so a tagged photo is redrawn upright.
+    // A file that only claims to be a JPEG is redrawn too.
+    const asIs = blob.type === 'image/jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8 && jpegOrientation(bytes) === 1;
+    const jpeg = asIs ? bytes : new Uint8Array(await (await normalizePhoto(blob)).arrayBuffer());
     const img = await doc.embedJpg(jpeg);
     if (paper === 'fit') {
       const k = Math.min(1, 842 / Math.max(img.width, img.height));

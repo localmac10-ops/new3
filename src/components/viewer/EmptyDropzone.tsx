@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Camera, FileStack, FolderOpen, Images, RotateCcw, ShieldCheck, Trash2, X, type LucideIcon } from 'lucide-react';
 import { TOOLS } from '../../tools';
 import { setTool, toast } from '../../store/uiStore';
@@ -7,9 +7,10 @@ import { livePages } from '../../core/docContent';
 import { isNative } from '../../core/native';
 import type { SavedSession } from '../../core/storage';
 import { Button, cx, IconButton, Modal } from '../ui';
-import { DevicePdfs } from './DevicePdfs';
 
 const HIDE_INSTALL = 'redline_hide_install';
+/** Only the Android app lists the phone's PDFs. A browser never downloads this part. */
+const DevicePdfs = lazy(() => import('./DevicePdfs').then((m) => ({ default: m.DevicePdfs })));
 
 export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
   onOpen(accept?: string): void; drafts: SavedSession[]; onRestore(d: SavedSession): void; onForget(d: SavedSession): void;
@@ -42,7 +43,7 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
           <ProofSheet hiddenOnPhone={drafts.length > 0 || isNative()} />
         </div>
         {/* Android app: right under the four tiles, where a thumb lands next. A browser has no such list. */}
-        {isNative() && <DevicePdfs />}
+        {isNative() && <Suspense fallback={null}><DevicePdfs /></Suspense>}
         {recent.length > 0 && <RecentDrafts drafts={recent} onRestore={onRestore} onForget={setDoomed} />}
         <ul className="grid grid-cols-2 gap-x-6 border-t border-line/8 pt-4 md:grid-cols-5 md:pt-6">
           {TOOLS.filter((t) => t.id !== 'select').map(({ id, label, icon: Icon, blurb }) => (

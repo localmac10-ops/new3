@@ -51,6 +51,7 @@ What differs from the browser:
 - The app asks for the camera only when the scanner opens. It declares the internet permission because Android's WebView needs it to load the app from its own package; the app makes no network requests.
 - Back closes the open panel, then returns to the start screen, then leaves the app.
 - The start screen can list the PDFs stored on the phone, newest first, to open one with a tap. This needs Android's "All files access" (on Android 8 to 10, permission to read storage), which the app asks for only when you tap "Show the PDFs on this phone", never at start. The app only reads: it lists file names, folders, sizes and dates, copies the one file you tap into its own storage to open it, and never changes, moves or deletes a file. Nothing leaves the device. Without the permission everything else works as before.
+- Google Play allows "All files access" only for apps whose core purpose needs it and asks for a declaration when the app is published. For a Play release, expect to justify it or to build without the list (remove the two storage permissions from `AndroidManifest.xml` and the `DevicePdfs` section from the start screen). Installing the APK directly is not affected.
 
 Build it (needs Node 24 for the Capacitor CLI, JDK 21 and the Android SDK with `platforms;android-37.0` and `build-tools;36.0.0`):
 

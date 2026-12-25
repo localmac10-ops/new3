@@ -37,7 +37,8 @@ export default function ExportModal() {
       run.current++;
       stale.abort();
     };
-  }, [flatten, strip, marks, tries]);
+    // `content`: files from another app can be added to the document while this dialog is open.
+  }, [flatten, strip, marks, tries, content]);
 
   const fileName = `${name.trim().replace(/[\\/:*?"<>|]+/g, '-') || 'document'}.pdf`;
   if (marks > 0) {

@@ -33,6 +33,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.FileChannel;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -308,8 +309,12 @@ public class RedlineFilesPlugin extends Plugin {
         String failure = null;
         Exception cause = null;
         if (file == null) {
-            // Nothing was written, so the document is as the picker left it and stays.
+            // Nothing was written, so a document that was there before is as it was and stays.
             failure = "The file to save is no longer in the app's cache. Nothing was written to the place you picked.";
+            // One the picker made for this save is empty, and would be left behind as a file of no use.
+            if (FileRules.wasNewDocument(querySize(resolver, target), () -> readsAsEmpty(resolver, target))) {
+                removeDocument(resolver, target);
+            }
         } else {
             // The picker also lets the user choose a document that is already there, to replace it.
             boolean wasNew = FileRules.wasNewDocument(querySize(resolver, target), () -> readsAsEmpty(resolver, target));
@@ -317,6 +322,7 @@ public class RedlineFilesPlugin extends Plugin {
             try (InputStream in = new FileInputStream(file); OutputStream out = openEmptied(resolver, target)) {
                 opened = true;
                 TempFiles.copy(in, out);
+                cutAtEnd(out);
             } catch (IOException | RuntimeException e) {
                 // Providers answer with security and state exceptions as often as with I/O errors.
                 failure = sentence("The file could not be saved to the place you picked", e);
@@ -373,6 +379,24 @@ public class RedlineFilesPlugin extends Plugin {
             throw new FileNotFoundException("The provider gave no place to write to");
         }
         return out;
+    }
+
+    /**
+     * Ends the document where the writing ended. This is what empties the tail of an older, longer document
+     * when its provider knew only "w". Where the place written to is not a file that can be cut, such as a
+     * pipe to a provider that takes the stream as the whole document, there is no tail to cut.
+     */
+    private static void cutAtEnd(OutputStream out) throws IOException {
+        out.flush();
+        if (!(out instanceof FileOutputStream)) {
+            return;
+        }
+        FileChannel channel = ((FileOutputStream) out).getChannel();
+        try {
+            channel.truncate(channel.position());
+        } catch (IOException | RuntimeException notAFile) {
+            // Nothing to cut: see above.
+        }
     }
 
     /** The size a provider reports for a document, or null when it does not say. */

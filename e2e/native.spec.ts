@@ -286,7 +286,7 @@ test('a file that cannot be written is reported and thrown away', async ({ page 
   await openApp(page, await letterPdf());
   const { dialog, save } = await openSaveDialog(page);
   await save.click();
-  await expect(page.getByRole('alert')).toHaveText('agreement.pdf could not be saved. Try again, or choose another folder.');
+  await expect(page.getByRole('alert')).toHaveText('agreement.pdf could not be saved. write failed: ENOSPC (No space left on device)');
   await expect(page.getByText(/^Saved/)).toHaveCount(0);
   await expect(dialog).toBeVisible();
   const state = await appState(page);
@@ -433,6 +433,20 @@ test('the question about a second file lies on top of an open dialog, and Back c
   expect(await pressBack(page)).toBe(true);
   await expect(question).toHaveCount(0);
   await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+});
+
+test('files added while the save dialog is open are in the saved file', async ({ page }) => {
+  await installApp(page);
+  await openApp(page, await numbered('first.pdf', ['A1']));
+  const { save } = await openSaveDialog(page);
+  await deliver(page, incoming(await numbered('second.pdf', ['B1', 'B2'])));
+  await page.getByRole('dialog', { name: 'A document is already open' }).getByRole('button', { name: 'Add to this one' }).click();
+  await expect(page.locator('[data-page-index="2"]')).toHaveCount(1);
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(async () => (await appState(page)).saved.length).toBe(1);
+  const saved = await readPdf(bytesOf((await appState(page)).saved[0]));
+  expect(saved.pages.map((p) => p.text.trim())).toEqual(['A1', 'B1', 'B2']);
 });
 
 test('a refused camera is explained when "Take photo" comes back empty, and camera photos are cleared after reading', async ({ page }) => {

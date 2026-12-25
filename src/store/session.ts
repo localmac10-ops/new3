@@ -302,6 +302,9 @@ function copied<T>(blob: Blob, work: (each?: EachChunk) => Promise<T>): Promise<
   return blob.size > CHUNK_BYTES * 4 ? runJob('Getting the file ready', (job) => work(job.each)) : work();
 }
 
+/** What the app shell gave as the reason. It knows what became of the file the user picked, which the page cannot see. */
+const shellSaid = (err: unknown): string => String((err as { message?: unknown } | null)?.message ?? '').trim();
+
 /** Android app: asks where to put the file. Gives the name it was saved under, or null when the user backed out. */
 async function saveWithPicker(blob: Blob, name: string): Promise<string | null> {
   try {
@@ -310,7 +313,7 @@ async function saveWithPicker(blob: Blob, name: string): Promise<string | null> 
   } catch (err) {
     if (isAbort(err)) throw err;
     console.warn(err);
-    throw new Error(`${name} could not be saved. Try again, or choose another folder.`);
+    throw new Error(`${name} could not be saved. ${shellSaid(err) || 'Try again, or choose another folder.'}`);
   }
 }
 
@@ -347,7 +350,7 @@ async function shareFromApp(blob: Blob, name: string): Promise<boolean> {
   const shared = await copied(blob, (each) => shareNative(blob, name, each)).catch((err: unknown) => {
     if (isAbort(err)) throw err;
     console.warn(err);
-    throw new Error(`${name} could not be shared. Try again, or save it to the device instead.`);
+    throw new Error(`${name} could not be shared. ${shellSaid(err) || 'Try again, or save it to the device instead.'}`);
   });
   if (shared) return true;
   toast('No app on this device can take the file. Choose where to save it instead.');

@@ -405,7 +405,7 @@ test('damaged and unsupported files get a clear message', async ({ page }) => {
   await page.getByTestId('file-input').setInputFiles({ name: 'broken.pdf', mimeType: 'application/pdf', buffer: Buffer.from('not a pdf') });
   await expect(page.getByRole('alert')).toContainText('"broken.pdf" is not a valid PDF');
   await page.getByTestId('file-input').setInputFiles({ name: 'x.docx', mimeType: 'application/msword', buffer: Buffer.from('x') });
-  await expect(page.getByText('Only PDF, JPEG, PNG and WebP')).toBeVisible();
+  await expect(page.getByText('"x.docx" cannot be opened. Redline opens PDF, JPEG, PNG and WebP files.')).toBeVisible();
 });
 
 test('the Back button closes panels instead of leaving', async ({ page, isMobile }) => {
@@ -1297,7 +1297,8 @@ test('redaction takes bookmarks along that name what was covered, says so, and k
   const sizeBefore = await page.locator('[data-page-index="0"]').boundingBox();
 
   await tool(page, 'Redact');
-  await drag(page, await at(page, 0, 300, 400, 600), await at(page, 0, 420, 460, 600));
+  // High on the page, clear of the red square, where a phone's half-open panel does not cover it.
+  await drag(page, await at(page, 0, 300, 230, 600), await at(page, 0, 420, 290, 600));
   await expect(page.locator('[data-object="redact"]')).toHaveCount(1);
   await page.getByRole('textbox', { name: 'Text to redact' }).fill('asha verma');
   await page.getByRole('button', { name: 'Mark', exact: true }).click();
@@ -1494,6 +1495,7 @@ test('compresses photos with real numbers, a comparison and never a bigger file'
 });
 
 test('the compress result shows above the dock with two plain choices, and Save names the version it writes', async ({ page, isMobile }) => {
+  if (isMobile) await page.setViewportSize({ width: 360, height: 640 }); // a small phone: the panel is lower than the result
   const source = await imagePdf('photo.pdf', await noisyPhoto(page));
   await openApp(page, source);
   await tool(page, 'Compress');
@@ -1514,6 +1516,8 @@ test('the compress result shows above the dock with two plain choices, and Save 
       return box.y + box.height;
     }).toBeLessThanOrEqual(dock.y);
   }
+  // Only the panel scrolled: the app itself stayed where it was.
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(result).toContainText('The open document is still the');
 
   // Save writes the open document, which is still the big one, and says so instead of passing over the copy.
@@ -1762,7 +1766,8 @@ test('live camera captures pages', async ({ page }) => {
   await page.getByRole('button', { name: 'Live camera' }).click();
   await page.waitForFunction(() => (document.querySelector('video')?.videoWidth ?? 0) > 0);
   await page.getByRole('button', { name: 'Capture page' }).click();
-  await expect(page.getByText('1 page', { exact: true })).toBeVisible();
+  // Finding the sheet and cleaning the picture takes a moment on a busy machine.
+  await expect(page.getByText('1 page', { exact: true })).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('button', { name: 'Create PDF' }).click();
   await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
@@ -2012,4 +2017,157 @@ test('a scan opens large, steps to its neighbours and closes with Back', async (
   await expect(last).toHaveCount(0);
   await page.goBack();
   await expect(page.getByRole('dialog', { name: 'Discard these scans?' })).toBeVisible();
+});
+
+/** Keeps count of the picture addresses the page hands out and has not given back: `held` on the window. */
+const countPictures = () => {
+  const w = window as unknown as { held: Set<string> };
+  w.held = new Set();
+  const [make, drop] = [URL.createObjectURL.bind(URL), URL.revokeObjectURL.bind(URL)];
+  URL.createObjectURL = (o: Blob | MediaSource) => {
+    const url = make(o);
+    if (o instanceof Blob && o.type.startsWith('image/')) w.held.add(url);
+    return url;
+  };
+  URL.revokeObjectURL = (url: string) => {
+    w.held.delete(url);
+    drop(url);
+  };
+};
+
+test('a camera taken away by the system closes with a message and keeps the pages', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const c = Object.assign(document.createElement('canvas'), { width: 320, height: 240 });
+      const x = c.getContext('2d')!;
+      setInterval(() => {
+        x.fillStyle = '#246';
+        x.fillRect(0, 0, 320, 240);
+      }, 100);
+      const stream = c.captureStream(10);
+      (window as unknown as { track: MediaStreamTrack }).track = stream.getVideoTracks()[0];
+      return stream;
+    };
+  });
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Live camera' }).click();
+  const camera = page.getByRole('dialog', { name: 'Camera' });
+  await page.waitForFunction(() => (document.querySelector('video')?.videoWidth ?? 0) > 0);
+  await camera.getByRole('button', { name: 'Capture page' }).click();
+  await expect(page.getByTestId('camera-strip').getByRole('button')).toHaveCount(1, { timeout: 20_000 });
+  // What the browser reports when Android hands the camera to another app.
+  await page.evaluate(() => (window as unknown as { track: MediaStreamTrack }).track.dispatchEvent(new Event('ended')));
+  await expect(camera).toHaveCount(0);
+  await expect(page.getByText('The camera stopped. The pages you shot are kept. Open the camera again to go on.')).toBeVisible();
+  await expect(page.getByTestId('scan-pages').getByRole('button', { name: 'View scan 1' })).toBeVisible();
+});
+
+test('closing the scanner while the camera is still starting leaves no camera on', async ({ page }) => {
+  // A camera that takes its time, as it does while the system asks for permission.
+  await page.addInitScript(() => {
+    const w = window as unknown as { grant(): void; track?: MediaStreamTrack };
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve) => {
+      w.grant = () => {
+        const stream = Object.assign(document.createElement('canvas'), { width: 64, height: 48 }).captureStream(5);
+        [w.track] = stream.getVideoTracks();
+        resolve(stream);
+      };
+    });
+  });
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Scan to PDF' });
+  await dialog.getByRole('button', { name: 'Live camera' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { grant(): void }).grant());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { track: MediaStreamTrack }).track.readyState)).toBe('ended');
+  await expect(page.locator('video')).toHaveCount(0);
+});
+
+test('a page shot just before Done is in the PDF, and one shot just before the scanner is closed leaves no picture behind', async ({ page }) => {
+  await page.addInitScript(countPictures);
+  await page.addInitScript(() => {
+    const w = window as unknown as { slow: number };
+    w.slow = 0;
+    // Looking for the page can be made slow, as on an old phone.
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      postMessage(message: { op?: string }, transfer?: unknown) {
+        if (message.op !== 'FIND_PAGE' || !w.slow) return super.postMessage(message, transfer as Transferable[]);
+        setTimeout(() => super.postMessage(message, transfer as Transferable[]), w.slow);
+      }
+    };
+  });
+  const held = () => page.evaluate(() => (window as unknown as { held: Set<string> }).held.size);
+  const slow = (ms: number) => page.evaluate((v) => {
+    (window as unknown as { slow: number }).slow = v;
+  }, ms);
+  const camera = page.getByRole('dialog', { name: 'Camera' });
+  const shutter = camera.getByRole('button', { name: 'Capture page' });
+  const openCamera = async () => {
+    await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+    await page.getByRole('radio', { name: 'Original' }).click();
+    await page.getByRole('button', { name: 'Live camera' }).click();
+    await page.waitForFunction(() => (document.querySelector('video')?.videoWidth ?? 0) > 0);
+  };
+  await openApp(page);
+
+  // Shot, then the scanner is closed before the page is ready: nothing of it stays in memory.
+  await openCamera();
+  await slow(1500);
+  await shutter.click();
+  await camera.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('dialog', { name: 'Scan to PDF' }).getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.waitForTimeout(2500);
+  expect(await held()).toBe(0);
+
+  // The second page is still being prepared when the user is done and builds the PDF.
+  await slow(0);
+  await openCamera();
+  await shutter.click();
+  await expect(page.getByTestId('camera-strip').getByRole('button')).toHaveCount(1, { timeout: 20_000 });
+  await slow(1500);
+  await shutter.click();
+  await camera.getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Create PDF' }).click();
+  await expect(page.locator('[data-page-index]')).toHaveCount(2, { timeout: 20_000 });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('scan pictures are released when a page is edited twice in a hurry, filtered, removed or discarded', async ({ page }) => {
+  await page.addInitScript(countPictures);
+  const held = () => page.evaluate(() => (window as unknown as { held: Set<string> }).held.size);
+  const sheet = (w: number, h: number) => drawImage(page, '<body style="background:#e9e4d8">', w, h);
+  const files = [await sheet(300, 600), await sheet(600, 300), await sheet(450, 450)].map((buffer, n) => ({ name: `${n}.jpg`, mimeType: 'image/jpeg', buffer }));
+  await openApp(page);
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await page.getByLabel('Choose images').setInputFiles(files);
+  const list = page.getByTestId('scan-pages').locator('li');
+  await expect(list).toHaveCount(3, { timeout: 20_000 });
+  await expect.poll(held).toBe(3);
+  await page.getByRole('radio', { name: 'B&W' }).click();
+  await expect(page.getByTestId('job')).toHaveCount(0, { timeout: 20_000 });
+  await expect.poll(held).toBe(3);
+  await page.getByRole('button', { name: 'Remove scan 2' }).click();
+  await expect.poll(held).toBe(2);
+  // Done pressed twice before the first press has finished.
+  await page.getByRole('button', { name: 'View scan 1' }).click();
+  await page.getByRole('button', { name: 'Turn and crop' }).click();
+  await expect(page.getByTestId('crop-frame').locator('img')).toBeVisible();
+  await page.getByRole('button', { name: 'Turn', exact: true }).click();
+  await page.getByRole('button', { name: 'Done' }).evaluate((b: HTMLElement) => {
+    b.click();
+    b.click();
+  });
+  await expect(page.getByRole('dialog', { name: 'Turn and crop' })).toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect(await held()).toBe(2);
+  await page.getByRole('dialog', { name: 'Scan 1 of 2' }).getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('dialog', { name: 'Scan to PDF' }).getByRole('button', { name: 'Close' }).first().click();
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(held).toBe(0);
 });

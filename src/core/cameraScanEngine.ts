@@ -120,8 +120,12 @@ export async function findPageLive(video: HTMLVideoElement): Promise<Quad | null
  */
 export async function detectPage(original: Blob, turn: Rotation = 0): Promise<Quad | null> {
   const bmp = await createImageBitmap(original);
-  const small = shrunk(bmp, bmp.width, bmp.height);
-  bmp.close();
+  let small: ImageData;
+  try {
+    small = shrunk(bmp, bmp.width, bmp.height);
+  } finally {
+    bmp.close();
+  }
   let quad: Quad | null = null;
   try {
     quad = await runPageFind(small);

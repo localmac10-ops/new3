@@ -11,6 +11,8 @@ const MORE = 50;
 /** From this many files on, a field to narrow the list is worth its place. */
 const FILTER_FROM = 9;
 const DAY_MS = 86_400_000;
+/** The most files the app shell lists. With fewer and still "more", it did not get through every folder. */
+const FULL_LIST = 500;
 
 /** The last list outlives a trip into a document and back, so the start screen does not begin empty again. */
 let remembered: DevicePdfList | null = null;
@@ -151,7 +153,7 @@ export function DevicePdfs() {
     busyOpening.current = true;
     setOpening(pathOf(file));
     try {
-      // Ids are good until the next list. One may be on its way: wait for it and find the file in it.
+      // A list may be on its way: wait for it, so a file that has gone since is not asked for. A file keeps its id from list to list.
       await running.current;
       const path = pathOf(file);
       const now = remembered?.files.find((f) => pathOf(f) === path);
@@ -185,7 +187,8 @@ export function DevicePdfs() {
         <div className="max-w-xl rounded-2xl bg-ink-900 p-4 ring-1 ring-inset ring-line/8">
           {title}
           <p className="mt-1 text-[13px] leading-relaxed text-fog-300">
-            See the PDFs stored on this phone in a list and open one with a tap. Android first asks you to allow file access. Redline only reads the files, and nothing leaves the phone.
+            See the PDFs stored on this phone in a list and open one with a tap. Android only allows this with access to all files on the phone, and will ask you for it.
+            Redline uses it to find the PDFs and to read the one you open. It changes no file, and nothing leaves the phone.
           </p>
           <Button className="mt-3" wide icon={Smartphone} aria-busy={asking} onClick={() => void ask()}>Show the PDFs on this phone</Button>
           {refused && <p role="status" className="mt-3 text-[13px] leading-relaxed text-fog-200">{refused}</p>}
@@ -267,13 +270,14 @@ export function DevicePdfs() {
                     : <FileText size={20} strokeWidth={1.9} className="shrink-0 text-red-soft" aria-hidden />}
                   <span className="min-w-0 flex-1">
                     <span className="flex text-sm font-semibold">
-                      <span className="overflow-hidden text-ellipsis whitespace-pre">{start}</span>
+                      {/* dir="auto": a name in Arabic or Hebrew is cut at its end as well, not at its start. */}
+                      <span dir="auto" className="overflow-hidden text-ellipsis whitespace-pre">{start}</span>
                       {end && <span className="shrink-0 whitespace-pre">{end}</span>}
                     </span>
                     <span className="flex text-[13px] text-fog-400">
                       {busy ? 'Opening…' : (
                         <>
-                          <span className="truncate">{folder}</span>
+                          <span dir="auto" className="truncate">{folder}</span>
                           <span className="shrink-0 whitespace-pre"> · {facts.join(' · ')}</span>
                         </>
                       )}
@@ -293,7 +297,14 @@ export function DevicePdfs() {
         </div>
       )}
 
-      {list?.more && <p className="mt-3 text-[13px] leading-relaxed text-fog-400">Only the newest {total} PDFs are listed. For an older one, use Open PDF above.</p>}
+      {/* The app shell says "more" both when the list is full and when its search stopped before it had seen every folder. */}
+      {list?.more && (
+        <p className="mt-3 text-[13px] leading-relaxed text-fog-400">
+          {total >= FULL_LIST
+            ? `Only the newest ${total} PDFs are listed. For an older one, use Open PDF above.`
+            : 'This phone has more folders than Redline searches, so a PDF may be missing here. For one that is, use Open PDF above.'}
+        </p>
+      )}
     </section>
   );
 }

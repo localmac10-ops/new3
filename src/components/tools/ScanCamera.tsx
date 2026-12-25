@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, X } from 'lucide-react';
-import { captureFrame, closeCamera, findPageLive, type ScanPage } from '../../core/cameraScanEngine';
+import { captureFrame, findPageLive, type ScanPage } from '../../core/cameraScanEngine';
 import type { Quad } from '../../core/docDetect';
 import { attempt } from '../../store/session';
 import { cx, useBackToClose } from '../ui';
@@ -66,7 +66,10 @@ export function ScanCamera({ stream, pages, onShot, onRemove, onClose }: {
       v.srcObject = stream;
       void v.play().catch(() => undefined);
     }
-    return () => closeCamera(stream);
+    // The picture is let go of here; the camera is switched off by whoever opened it. Switched off here, it would be dead after the trial run React's strict mode gives every effect.
+    return () => {
+      if (v) v.srcObject = null;
+    };
   }, [stream]);
 
   // The camera is its own screen: focus comes in, stays in, and goes back to where it was.

@@ -166,6 +166,60 @@ describe('straightening a cut', () => {
     expect(new Set(warpQuad(rgba, w, h, right, 20, 20))).toEqual(new Set([255]));
   });
 
+  it('straightens the same cut the same way after each quarter turn of the photo', () => {
+    // A red mark near the sheet's top left corner, a blue one near its bottom right.
+    const sheet: Quad = [{ x: 0.2, y: 0.1 }, { x: 0.9, y: 0.25 }, { x: 0.8, y: 0.95 }, { x: 0.1, y: 0.7 }];
+    const place = ontoSheet(sheet);
+    const mark = (p: Point): Rgb => (Math.hypot(p.x - 0.2, p.y - 0.15) < 0.08 ? [220, 30, 30] : Math.hypot(p.x - 0.8, p.y - 0.85) < 0.08 ? [30, 60, 220] : [240, 240, 240]);
+    let [w, h] = [200, 120];
+    let photo = new Uint8ClampedArray(w * h * 4).fill(255);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const on = place({ x: (x + 0.5) / w, y: (y + 0.5) / h });
+        photo.set(on ? mark(on) : [90, 140, 90], (y * w + x) * 4);
+      }
+    }
+    /** The picture turned 90 degrees clockwise, pixel for pixel. */
+    const turned = (src: Uint8ClampedArray, sw: number, sh: number) => {
+      const out = new Uint8ClampedArray(src.length);
+      for (let y = 0; y < sw; y++) for (let x = 0; x < sh; x++) out.set(src.subarray(((sh - 1 - x) * sw + y) * 4, ((sh - 1 - x) * sw + y) * 4 + 4), (y * sh + x) * 4);
+      return out;
+    };
+    const first = quadSize(sheet, w, h);
+    let want = warpQuad(photo, w, h, sheet, first.w, first.h);
+    let [ww, wh] = [first.w, first.h];
+    // Where the marks are after 0, 1, 2 and 3 turns: red starts top left and goes round clockwise.
+    const red = [[0.2, 0.15], [0.85, 0.2], [0.8, 0.85], [0.15, 0.8]];
+    let quad = sheet;
+    for (let turn = 0; turn < 4; turn++) {
+      const size = quadSize(quad, w, h);
+      expect([size.w, size.h]).toEqual([ww, wh]);
+      const flat = warpQuad(photo, w, h, quad, size.w, size.h);
+      const at = (x: number, y: number) => [...flat.subarray((Math.floor(y * size.h) * size.w + Math.floor(x * size.w)) * 4, (Math.floor(y * size.h) * size.w + Math.floor(x * size.w)) * 4 + 3)];
+      expect(at(red[turn][0], red[turn][1])).toEqual([220, 30, 30]);
+      expect(at(1 - red[turn][0], 1 - red[turn][1])).toEqual([30, 60, 220]);
+      // And it is, to a rounding step, the first result turned along with the photo.
+      expect(Math.max(...flat.map((v, i) => Math.abs(v - want[i])))).toBeLessThanOrEqual(2);
+      [photo, want, quad] = [turned(photo, w, h), turned(want, ww, wh), turnQuad(quad)];
+      [w, h, ww, wh] = [h, w, wh, ww];
+    }
+    expect(quad.every((p, i) => Math.abs(p.x - sheet[i].x) < 1e-9 && Math.abs(p.y - sheet[i].y) < 1e-9)).toBe(true);
+  });
+
+  it('never reads outside the photo, whatever shape it is given', () => {
+    const [w, h] = [50, 40];
+    const photo = new Uint8ClampedArray(w * h * 4).fill(200);
+    const shapes: Quad[] = [
+      [{ x: 0, y: 0 }, { x: 1, y: 1 }, { x: 0.5, y: 0.5 }, { x: 0.2, y: 0.2 }], // all on one line
+      [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }], // one point
+      [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }], // crossed over
+      [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1e-9 }, { x: 0, y: 1 }], // a corner folded flat
+      [{ x: -5, y: -5 }, { x: 7, y: 0 }, { x: 9, y: 9 }, { x: 0, y: 3 }], // far outside
+      [{ x: NaN, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }],
+    ];
+    for (const shape of shapes) expect(new Set(warpQuad(photo, w, h, shape, 30, 30))).toEqual(new Set([200]));
+  });
+
   it('sizes the result by the mean of opposite sides', () => {
     expect(quadSize(FULL_QUAD, 800, 600)).toEqual({ w: 800, h: 600 });
     expect(quadSize([{ x: 0.25, y: 0.1 }, { x: 0.75, y: 0.1 }, { x: 1, y: 0.9 }, { x: 0, y: 0.9 }], 1000, 500)).toEqual({ w: 750, h: Math.round(Math.hypot(250, 400)) });

@@ -87,7 +87,11 @@ function explainEcoMode(size: number, pages: number): void {
 /** Opens files as a new document, or appends them to the open one. */
 export async function openFiles(files: File[], mode: 'open' | 'append'): Promise<void> {
   const usable = files.filter((f) => isPdf(f) || isImage(f));
-  if (usable.length < files.length) toast('Only PDF, JPEG, PNG and WebP files can be opened.', 'error');
+  const refused = files.filter((f) => !usable.includes(f));
+  if (refused.length) {
+    const which = refused.length === 1 ? `"${refused[0].name}"` : `"${refused[0].name}" and ${refused.length - 1} more`;
+    toast(`${which} cannot be opened. Redline opens PDF, JPEG, PNG and WebP files.`, 'error');
+  }
   if (usable.length === 0) return;
   await attempt(() =>
     runJob(mode === 'open' ? 'Opening' : 'Adding pages', async (job) => {

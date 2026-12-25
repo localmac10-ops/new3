@@ -29,8 +29,13 @@ export default function CompressPanel() {
   // The result appears below the button, usually under the fold of the phone's panel. Bring it up: it is the answer.
   useEffect(() => {
     if (!made) return;
+    const el = card.current;
+    // Only the panel may scroll. `scrollIntoView` would also push the whole app up when the panel is lower than the result.
+    let box = el?.parentElement ?? null;
+    while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+    if (!el || !box) return;
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    card.current?.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - 4, behavior: calm ? 'auto' : 'smooth' });
   }, [made]);
 
   const run = async () => {

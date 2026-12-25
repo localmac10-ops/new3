@@ -32,7 +32,10 @@ export const isNative = (): boolean => bridge()?.isNativePlatform?.() === true;
 /** How long the app shell gets for a call that waits for no person. A lost answer must not block every later save. */
 const ANSWER_MS = 30_000;
 
-/** For work that grows with the phone: going through its storage, copying a large file. Long, but an end: the list must not spin for ever. */
+/**
+ * For work that grows with the phone: going through its storage, copying a large file. Long, but an end: the list must not spin for ever.
+ * The app shell gives up on a copy after 100 seconds and says so, which keeps a file from opening after this limit has reported a failure.
+ */
 const SLOW_ANSWER_MS = 120_000;
 
 function call<T>(method: string, options: object = {}, waitsForPerson = false, limitMs = ANSWER_MS): Promise<T> {
@@ -170,7 +173,7 @@ export function clearCaptures(): Promise<unknown> {
 
 /** One PDF on the phone's shared storage, as the app shell lists it. */
 export interface DevicePdf {
-  /** Means something to the app shell only, and only until the next list. */
+  /** Means something to the app shell only. A file keeps its id from one list to the next, for as long as the app runs. */
   id: string;
   /** With its extension. */
   name: string;

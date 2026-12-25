@@ -13,9 +13,11 @@ const CORNERS = ['Top left corner', 'Top right corner', 'Bottom right corner', '
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 /** Four corners to drag onto the corners of the page. What lies between them is pulled straight. */
-export function ScanEditor({ page, onDone }: { page: ScanPage; onDone(edit: ScanEdit): void }) {
+export function ScanEditor({ page, onDone }: { page: ScanPage; onDone(edit: ScanEdit): Promise<unknown> }) {
   const [{ turn, quad }, setEdit] = useState(page.edit);
   const [looking, setLooking] = useState(false);
+  /** Straightening takes a moment on a phone. A second tap on Done must not do it all again. */
+  const [saving, setSaving] = useState(false);
   const frame = useRef<HTMLDivElement>(null);
   /** Where in the handle the finger landed, so the corner does not jump under it. */
   const grip = useRef({ x: 0, y: 0 });
@@ -72,7 +74,10 @@ export function ScanEditor({ page, onDone }: { page: ScanPage; onDone(edit: Scan
         <Button icon={RotateCw} disabled={looking} onClick={() => setEdit((e) => ({ ...e, turn: normalizeRotation(e.turn + 90), quad: turnQuad(e.quad) }))}>Turn</Button>
         <Button icon={ScanLine} disabled={looking || !url} onClick={findPage}>Auto</Button>
         <Button icon={Maximize2} onClick={() => setEdit((e) => ({ ...e, quad: FULL_QUAD }))}>Full page</Button>
-        <Button tone="primary" icon={Check} onClick={() => onDone({ ...page.edit, turn, quad })}>Done</Button>
+        <Button tone="primary" icon={Check} disabled={saving} onClick={() => {
+          setSaving(true);
+          void onDone({ ...page.edit, turn, quad }).finally(() => setSaving(false));
+        }}>Done</Button>
       </div>
     </>
   );

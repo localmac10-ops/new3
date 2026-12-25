@@ -66,6 +66,8 @@ interface AppSetup {
   filesAllowed?: boolean;
   /** What the user answers on Android's file access screen. Default: allows it. */
   allowFiles?: boolean;
+  /** How long the user stays on that screen. The page is hidden meanwhile and shown again when they are back. */
+  askDelayMs?: number;
   /** The PDFs on the phone, newest first. */
   pdfs?: PhonePdf[];
   /** True: the phone holds more PDFs than the list carries. */
@@ -80,6 +82,17 @@ interface AppSetup {
   openFails?: string;
 }
 
+/*
+ * The sentences RedlineFilesPlugin.java rejects with, word for word. The page shows them as they are,
+ * so a stand-in with sentences of its own would prove nothing about what the user reads.
+ */
+const NO_ACCESS = 'Redline has not been allowed to see the files on this phone.';
+const NOT_LISTED = 'This PDF is not in the list. Refresh the list and pick it again.';
+const GONE = 'This file is no longer on the phone. Refresh the list to see what is there now.';
+const TOO_SLOW = 'This file took too long to copy, so it was not opened. Try again.';
+/** OPEN_ANSWERS_WITHIN_MS in the plugin: a copy that is not done by then is given up, and no file arrives later. */
+const OPEN_ANSWERS_WITHIN_MS = 100_000;
+
 interface FakeApp {
   state: AppState;
   deliver(file: IncomingFile): void;
@@ -92,7 +105,7 @@ interface FakeApp {
 const incoming = (file: Upload): IncomingFile => ({ name: file.name, mime: file.mimeType, base64: file.buffer.toString('base64') });
 
 async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
-  await page.addInitScript((o: AppSetup) => {
+  await page.addInitScript(({ o, says }: { o: AppSetup; says: { noAccess: string; notListed: string; gone: string; tooSlow: string; answersWithin: number } }) => {
     const state: AppState = { calls: [], saved: [], shared: [], discarded: [], released: [], bars: [], layers: [], capturesCleared: 0, device: [] };
     const outgoing = new Map<string, HandedOver>();
     const urls = new Map<string, string>();
@@ -151,9 +164,10 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
     let filesAllowed = o.filesAllowed === true;
     let pdfs = o.pdfs ?? [];
     let listFails = o.listFails ?? null;
+    const everListed = new Set<string>();
     const later = (ms = 0) => new Promise((r) => setTimeout(r, ms));
     // Calls that are not about an outgoing or incoming file stay out of `calls`, which the save and share tests compare in full.
-    const shell: Record<string, (p: { count: number; id: string }) => unknown> = {
+    const shell: Record<string, (p: { count: number; id: unknown }) => unknown> = {
       backLayers: ({ count }) => void state.layers.push(count),
       clearCaptures: () => void state.capturesCleared++,
       cameraAllowed: () => ({ allowed: o.camera !== false }),
@@ -161,24 +175,38 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         state.device.push('filesAccess');
         return { granted: filesAllowed };
       },
-      askFilesAccess: () => {
+      askFilesAccess: async () => {
         state.device.push('askFilesAccess');
+        // Already allowed: Android shows no screen, and the page is never hidden.
+        if (filesAllowed) return { granted: true };
+        // Android's screen covers the app while the user decides.
+        await later(o.askDelayMs);
         filesAllowed = o.allowFiles !== false;
+        // Back in the app: the page is shown again at about the moment the answer arrives, and hears of both.
+        document.dispatchEvent(new Event('visibilitychange'));
         return { granted: filesAllowed };
       },
       listPdfs: async () => {
         state.device.push('listPdfs');
+        // Access is looked at before the search starts, not after it.
+        if (!filesAllowed) throw new Error(says.noAccess);
         await later(o.listDelayMs);
-        if (!filesAllowed) throw new Error('Redline may not read the files on this phone. Allow it first.');
         if (listFails) throw new Error(listFails);
+        for (const f of pdfs) everListed.add(f.id);
         return { files: pdfs.map(({ base64: _, ...listed }) => listed), more: o.morePdfs === true };
       },
       openPdf: async ({ id }) => {
         state.device.push(`openPdf:${id}`);
-        await later(o.openDelayMs);
+        // An id opens a file only if a list handed it out, at any time since the app started.
+        if (typeof id !== 'string' || !everListed.has(id)) throw new Error(says.notListed);
+        if (!filesAllowed) throw new Error(says.noAccess);
+        const slow = o.openDelayMs ?? 0;
+        await later(Math.min(slow, says.answersWithin));
+        // A copy that takes too long is given up and removed: nothing arrives after this answer.
+        if (slow > says.answersWithin) throw new Error(says.tooSlow);
         if (o.openFails) throw new Error(o.openFails);
         const file = pdfs.find((f) => f.id === id);
-        if (!file?.base64) throw new Error('That file is no longer on this phone.');
+        if (!file?.base64) throw new Error(says.gone);
         // Like a file another app sent: copied, queued, announced.
         queue({ name: file.name, mime: 'application/pdf', base64: file.base64 });
         window.dispatchEvent(new Event('redlineIncoming'));
@@ -217,7 +245,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         },
       },
     });
-  }, setup);
+  }, { o: setup, says: { noAccess: NO_ACCESS, notListed: NOT_LISTED, gone: GONE, tooSlow: TOO_SLOW, answersWithin: OPEN_ANSWERS_WITHIN_MS } });
 }
 
 const appState = (page: Page) => page.evaluate(() => (window as unknown as { __app: FakeApp }).__app.state);
@@ -570,10 +598,13 @@ test('nothing is asked at start; the button asks Android, and the list appears n
     onPhone(await numbered('Statement of account 01-10-2026 to 31-12-2026 savings.pdf', ['S1']), 'Documents/Bank/Statements/2026', 1),
     onPhone(await numbered('old-ticket.pdf', ['T1']), '', 40),
   ];
-  await installApp(page, { pdfs: files });
+  await installApp(page, { pdfs: files, askDelayMs: 300 });
   await openApp(page);
   const card = phonePdfs(page);
-  await expect(card).toContainText('Redline only reads the files, and nothing leaves the phone.');
+  // What the user is told before Android's screen says the same in its own words: this is access to all files, and what it is used for.
+  await expect(card).toContainText('Android only allows this with access to all files on the phone, and will ask you for it.');
+  await expect(card).toContainText('Redline uses it to find the PDFs and to read the one you open.');
+  await expect(card).toContainText('It changes no file, and nothing leaves the phone.');
   await expect(showButton(page)).toBeVisible();
   // Looking is not asking: Android showed no screen and no file was listed.
   expect(await deviceCalls(page)).toEqual(['filesAccess']);
@@ -583,6 +614,7 @@ test('nothing is asked at start; the button asks Android, and the list appears n
   await showButton(page).click();
   await expect(fileRows(page)).toHaveCount(3);
   await expect(showButton(page)).toHaveCount(0);
+  // Coming back from Android's screen and its answer both ask for the list. The phone is searched once.
   expect((await deviceCalls(page)).filter((c) => c !== 'filesAccess')).toEqual(['askFilesAccess', 'listPdfs']);
   await expect(card).toContainText('3 files, newest first.');
   const rows = fileRows(page).getByRole('button');
@@ -703,11 +735,12 @@ test('a large file shows progress on its row, and arriving after another documen
 });
 
 test('a file that cannot be opened is reported in Android\'s own words, and the list is read again', async ({ page }) => {
-  await installApp(page, { filesAllowed: true, pdfs: listed(3), openFails: 'Paper 2.pdf was moved or deleted. Refresh the list.' });
+  // Listed, and deleted before the tap: the entries of listed() have no bytes to read.
+  await installApp(page, { filesAllowed: true, pdfs: listed(3) });
   await openApp(page);
   const row = fileRows(page).getByRole('button', { name: /^Open Paper 2\.pdf/ });
   await row.click();
-  await expect(page.getByRole('alert')).toHaveText('Paper 2.pdf was moved or deleted. Refresh the list.');
+  await expect(page.getByRole('alert')).toHaveText(GONE);
   await expect(row).toBeEnabled();
   await expect(row).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
@@ -792,4 +825,47 @@ test('500 files and more on the phone: the list says so and stays quick', async 
   // Generous: this machine is shared. A list that needed virtualization would be far above it.
   expect(Math.max(...steps, ...typing)).toBeLessThan(1500);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+});
+
+test('a list that is not full but may miss files says so in other words than a full one', async ({ page }) => {
+  // The app shell also says "more" when its search stopped at a bound, however few PDFs it had found by then.
+  await installApp(page, { filesAllowed: true, pdfs: listed(3), morePdfs: true });
+  await openApp(page);
+  const card = phonePdfs(page);
+  await expect(fileRows(page)).toHaveCount(3);
+  await expect(card).toContainText('This phone has more folders than Redline searches, so a PDF may be missing here. For one that is, use Open PDF above.');
+  await expect(card).not.toContainText('Only the newest');
+});
+
+test('a copy that takes too long is given up by the app shell before the page stops waiting, and no file opens afterwards', async ({ page }) => {
+  await page.clock.install();
+  await installApp(page, { filesAllowed: true, pdfs: [onPhone(await numbered('huge.pdf', ['H1']), 'Download', 0)], openDelayMs: 150_000 });
+  await openApp(page);
+  const row = fileRows(page).getByRole('button', { name: /^Open huge\.pdf/ });
+  await row.click();
+  await expect(row).toContainText('Opening…');
+  await page.clock.fastForward(OPEN_ANSWERS_WITHIN_MS + 1000);
+  await expect(page.getByRole('alert')).toHaveText(TOO_SLOW);
+  await expect(row).toBeEnabled();
+  // Past the two minutes the page itself would have waited: no second failure is reported, and the file does not turn up after all.
+  await page.clock.fastForward(60_000);
+  await expect(page.getByText(/Android did not answer/)).toHaveCount(0);
+  await expect(page.locator('[data-page-index="0"]')).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  expect((await appState(page)).calls.filter((c) => c === 'release')).toEqual([]);
+});
+
+test('a long name written right to left keeps its beginning and its ending, like any other', async ({ page }) => {
+  const arabic: PhonePdf = { id: 'ms-rtl', name: 'تقرير الحساب المصرفي السنوي لشهر يناير من عام ٢٠٢٦ النسخة النهائية.pdf', folder: 'مستندات/البنك/كشوف الحسابات السنوية/٢٠٢٦', size: 48_213, modified: Date.now() - DAY_MS };
+  await installApp(page, { filesAllowed: true, pdfs: [arabic, ...listed(2)] });
+  await openApp(page);
+  const rows = fileRows(page).getByRole('button');
+  await expect(rows).toHaveCount(3);
+  const directions = (row: number) => rows.nth(row).locator('span[dir="auto"]').evaluateAll((spans) => spans.map((el) => getComputedStyle(el).direction));
+  // Name and folder each follow their own script, so the ellipsis takes the end of the text and not its start.
+  expect(await directions(0)).toEqual(['rtl', 'rtl']);
+  expect(await directions(1)).toEqual(['ltr', 'ltr']);
+  await expect(rows.nth(0)).toContainText('.pdf');
+  for (const row of await rows.all()) expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

@@ -33,6 +33,8 @@ interface Carry {
   /** From the picture's top left corner to the pointer, kept while it moves. */
   dx: number;
   dy: number;
+  /** Picked up by the picture, not by the grip: letting go also ends a press on the picture, which must not select it. */
+  byPicture: boolean;
 }
 type Point = { pointerId: number; clientX: number; clientY: number };
 
@@ -47,7 +49,7 @@ export function OrganizeGrid() {
   const ghost = useRef<HTMLDivElement>(null);
   const carry = useRef<Carry | null>(null);
   const armed = useRef<{ id: string; x: number; y: number; pointerId: number; target: Element; timer?: number } | null>(null);
-  const endedAt = useRef(0);
+  const noTapUntil = useRef(0);
   const refocus = useRef<string | null>(null);
   // Listeners that outlive a render read the newest values from here.
   const now = useRef({ pages, selected, drag });
@@ -109,14 +111,14 @@ export function OrganizeGrid() {
     setDrag((d) => (d && (d.to !== slot.to || d.line.left !== slot.line.left || d.line.top !== slot.line.top || d.line.height !== slot.line.height) ? { ...d, ...slot } : d));
   };
 
-  const begin = (id: string, at: Point, target: Element) => {
+  const begin = (id: string, at: Point, target: Element, byPicture: boolean) => {
     const li = grid.current?.querySelector<HTMLLIElement>(`[data-page-id="${id}"]`);
     if (!li || carry.current) return;
     const img = li.querySelector('img');
     const box = (img?.parentElement ?? li).getBoundingClientRect();
     const { pages: list, selected: picked } = now.current;
     const ids = picked.has(id) ? new Set(picked) : new Set([id]);
-    carry.current = { pointerId: at.pointerId, x: at.clientX, y: at.clientY, dx: at.clientX - box.left, dy: at.clientY - box.top };
+    carry.current = { pointerId: at.pointerId, x: at.clientX, y: at.clientY, dx: at.clientX - box.left, dy: at.clientY - box.top, byPicture };
     try {
       // Keeps the events coming when a mouse leaves the window.
       target.setPointerCapture(at.pointerId);
@@ -149,7 +151,8 @@ export function OrganizeGrid() {
       // Asked again here: the last movement may not have been drawn yet.
       const to = c ? slotAt(c.x, c.y).to : d?.to;
       carry.current = null;
-      endedAt.current = performance.now();
+      // The click that belongs to this release comes right behind it. A later tap is a tap again.
+      noTapUntil.current = c?.byPicture ? performance.now() + 120 : 0;
       setDrag(null);
       if (drop && d && to !== undefined) move(d.ids, to);
     };
@@ -226,7 +229,7 @@ export function OrganizeGrid() {
   }, [moved]);
 
   const toggle = (id: string) => {
-    if (carry.current || performance.now() - endedAt.current < 350) return; // the end of a drag is not a tap
+    if (carry.current || performance.now() < noTapUntil.current) return; // the end of a drag is not a tap
     const next = new Set(selected);
     if (!next.delete(id)) next.add(id);
     organizeStore.set({ selected: next });
@@ -245,7 +248,7 @@ export function OrganizeGrid() {
       if (armed.current !== a) return;
       armed.current = null;
       navigator.vibrate?.(8);
-      begin(id, { pointerId: a.pointerId, clientX: a.x, clientY: a.y }, a.target);
+      begin(id, { pointerId: a.pointerId, clientX: a.x, clientY: a.y }, a.target, true);
     }, HOLD_MS);
   };
   const stray = (e: React.PointerEvent) => {
@@ -254,11 +257,11 @@ export function OrganizeGrid() {
     const mouse = e.pointerType === 'mouse';
     if (Math.hypot(e.clientX - a.x, e.clientY - a.y) < (mouse ? 5 : 10)) return;
     disarm(); // a finger that moves before the hold is over wants to scroll
-    if (mouse) begin(a.id, e, a.target);
+    if (mouse) begin(a.id, e, a.target, true);
   };
   const grab = (id: string, e: React.PointerEvent) => {
     if (e.button !== 0 || !e.isPrimary) return;
-    begin(id, e, e.currentTarget);
+    begin(id, e, e.currentTarget, false);
   };
   const keys = (id: string, e: React.KeyboardEvent) => {
     const { pages: list, selected: picked } = now.current;

@@ -236,16 +236,16 @@ describe('the PDFs on the phone', () => {
   });
 
   it('passes on the sentence Android gives when the list cannot be read', async () => {
-    fakeApp({ listPdfs: () => { throw new Error('Redline may not read the files on this phone. Allow it first.'); } });
-    await expect(listPdfs()).rejects.toThrow('Redline may not read the files on this phone. Allow it first.');
+    fakeApp({ listPdfs: () => { throw new Error('Redline has not been allowed to see the files on this phone.'); } });
+    await expect(listPdfs()).rejects.toThrow('Redline has not been allowed to see the files on this phone.');
   });
 
   it('asks for one file by its id, and passes on why it could not be opened', async () => {
     const app = fakeApp({ openPdf: () => ({}) });
     expect(await openDevicePdf('ms-41')).toBeUndefined();
     expect(app.calls).toEqual([{ method: 'openPdf', options: { id: 'ms-41' } }]);
-    fakeApp({ openPdf: () => { throw new Error('bill.pdf was moved or deleted.'); } });
-    await expect(openDevicePdf('ms-41')).rejects.toThrow('bill.pdf was moved or deleted.');
+    fakeApp({ openPdf: () => { throw new Error('This file is no longer on the phone. Refresh the list to see what is there now.'); } });
+    await expect(openDevicePdf('ms-41')).rejects.toThrow('This file is no longer on the phone. Refresh the list to see what is there now.');
   });
 
   it('waits for a person as long as it takes, for the phone two minutes, and for a quick answer half a minute', async () => {

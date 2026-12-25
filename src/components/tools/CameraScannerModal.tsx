@@ -32,16 +32,62 @@ export default function CameraScannerModal() {
   const [leaving, setLeaving] = useState(false);
   const native = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
-  const all = useRef(pages);
-  all.current = pages;
-  useEffect(() => () => all.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
-
-  const add = async (original: Blob) => {
-    // A sheet of paper found in the photo is cut out and pulled straight. Without one the whole photo is the page.
-    const edit: ScanEdit = { filter, turn: 0, quad: (await detectPage(original)) ?? FULL_QUAD };
-    const result = await renderScan(original, edit);
-    setPages((p) => [...p, { id: newId(), original, edit, result, url: URL.createObjectURL(result) }]);
+  /** The pages as they are this instant, ahead of the next draw. Every change goes through `change`. */
+  const all = useRef<ScanPage[]>([]);
+  const change = (next: (list: ScanPage[]) => ScanPage[]) => {
+    all.current = next(all.current);
+    setPages(all.current);
   };
+  /** Settles once every photo taken so far has become a page. Photos are prepared one after the other, so pages keep the order they were shot in. */
+  const prepared = useRef<Promise<unknown>>(Promise.resolve());
+  const coming = useRef(0);
+  /** The camera that is switched on. It is switched off here, whichever way the user leaves. */
+  const camera = useRef<MediaStream | null>(null);
+  const gone = useRef(false);
+  const building = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      closeCamera(camera.current);
+      all.current.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, []);
+  const showCamera = (next: MediaStream | null) => {
+    if (camera.current !== next) closeCamera(camera.current);
+    // The dialog was closed while the camera was still starting, for example while the system asked for permission.
+    camera.current = gone.current ? null : next;
+    if (gone.current) closeCamera(next);
+    else setStream(next);
+    // The system can take the camera away, for example while another app is in front. "ended" is not sent for a
+    // camera switched off here. Without this the last picture would stay on screen, looking alive.
+    next?.getVideoTracks()[0]?.addEventListener('ended', () => {
+      if (camera.current !== next) return;
+      showCamera(null);
+      toast('The camera stopped. The pages you shot are kept. Open the camera again to go on.');
+    }, { once: true });
+  };
+
+  const add = (original: Blob) => {
+    coming.current++;
+    const page = prepared.current.then(async () => {
+      // A sheet of paper found in the photo is cut out and pulled straight. Without one the whole photo is the page.
+      const edit: ScanEdit = { filter, turn: 0, quad: (await detectPage(original)) ?? FULL_QUAD };
+      const result = await renderScan(original, edit);
+      // The dialog was closed meanwhile: nobody is left to give the picture back.
+      if (!gone.current) change((list) => [...list, { id: newId(), original, edit, result, url: URL.createObjectURL(result) }]);
+    }).finally(() => {
+      coming.current--;
+    });
+    prepared.current = page.catch(() => undefined);
+    return page;
+  };
+  /** Puts redone pages in the place of the ones they were made from. Whatever is no longer shown is given back: a page's old picture, or the new one of a page removed meanwhile. */
+  const swap = (made: ScanPage[]) => change((list) => {
+    const next = list.map((old) => made.find((p) => p.id === old.id) ?? old);
+    for (const p of [...list, ...made]) if (!next.includes(p)) URL.revokeObjectURL(p.url);
+    return next;
+  });
   const addFiles = (input: HTMLInputElement) => {
     const files = [...(input.files ?? [])];
     input.value = '';
@@ -62,41 +108,55 @@ export default function CameraScannerModal() {
     return () => input.removeEventListener('cancel', explainRefusal);
   });
   const refilter = (next: ScanFilter) => {
+    const before = filter;
     setFilter(next);
-    if (pages.length) {
-      void attempt(() => runJob('Applying filter', async (job) => {
-        const done = await job.each(pages, async (p) => {
-          return redo(p, { ...p.edit, filter: next });
-        });
-        pages.forEach((p) => URL.revokeObjectURL(p.url));
-        setPages(done);
-      }));
-    }
+    if (!all.current.length && !coming.current) return;
+    void attempt(() => runJob('Applying filter', async (job) => {
+      const made: ScanPage[] = [];
+      try {
+        // A page shot a moment ago is filtered with the rest.
+        await prepared.current;
+        await job.each(all.current, async (p) => made.push(await redo(p, { ...p.edit, filter: next })));
+      } catch (err) {
+        // Stopped half way: the pages stay as they were, and so does the choice.
+        made.forEach((p) => URL.revokeObjectURL(p.url));
+        setFilter(before);
+        throw err;
+      }
+      swap(made);
+    }));
   };
   const applyEdit = (page: ScanPage, edit: ScanEdit) => attempt(async () => {
-    const done = await redo(page, edit);
-    URL.revokeObjectURL(page.url);
-    setPages((all) => all.map((p) => (p.id === page.id ? done : p)));
+    swap([await redo(page, edit)]);
     setEditing(null);
   });
-  const remove = (page: ScanPage) => {
-    URL.revokeObjectURL(page.url);
-    setPages((all) => all.filter((p) => p.id !== page.id));
-  };
-  const move = (page: ScanPage, by: -1 | 1) => setPages((all) => {
-    const from = all.findIndex((p) => p.id === page.id);
+  const remove = (page: ScanPage) => change((list) => {
+    list.forEach((p) => p.id === page.id && URL.revokeObjectURL(p.url));
+    return list.filter((p) => p.id !== page.id);
+  });
+  const move = (page: ScanPage, by: -1 | 1) => change((list) => {
+    const from = list.findIndex((p) => p.id === page.id);
     const to = from + by;
-    if (from < 0 || to < 0 || to >= all.length) return all;
-    const next = [...all];
+    if (from < 0 || to < 0 || to >= list.length) return list;
+    const next = [...list];
     [next[from], next[to]] = [next[to], next[from]];
     return next;
   });
   const build = async (mode: 'open' | 'append') => {
-    const name = `Scan ${new Date().toLocaleDateString('en-CA')}`;
-    if (!(await openImagesAsPdf(pages.map((p) => p.result), paper, name, mode))) return;
-    toast('Scan added. Run OCR to make it searchable.', 'success');
-    close();
-    setTool('select');
+    if (building.current) return;
+    building.current = true;
+    try {
+      // A page shot a moment ago may still be on its way: the PDF waits for it.
+      await prepared.current;
+      if (gone.current) return;
+      const name = `Scan ${new Date().toLocaleDateString('en-CA')}`;
+      if (!(await openImagesAsPdf(all.current.map((p) => p.result), paper, name, mode))) return;
+      toast('Scan added. Run OCR to make it searchable.', 'success');
+      close();
+      setTool('select');
+    } finally {
+      building.current = false;
+    }
   };
 
   return (
@@ -109,7 +169,7 @@ export default function CameraScannerModal() {
         </>
       ) : undefined}>
         <div className="grid grid-cols-2 gap-2">
-          <Button tone="primary" icon={Camera} onClick={() => void openCamera().then(setStream, (e: Error) => {
+          <Button tone="primary" icon={Camera} onClick={() => void openCamera().then(showCamera, (e: Error) => {
             toast(e.message, 'error');
           })}>Live camera</Button>
           <Button icon={Camera} onClick={() => native.current?.click()}>Take photo</Button>
@@ -126,15 +186,12 @@ export default function CameraScannerModal() {
         ) : <Hint>Photos are cleaned up and turned into a PDF on this device.</Hint>}
       </Modal>}
       {/* Each layer below lies on top of the ones before it, and Back closes them in that order. */}
-      {stream && <ScanCamera stream={stream} pages={pages} onShot={add} onRemove={remove} onClose={() => {
-        closeCamera(stream);
-        setStream(null);
-      }} />}
+      {stream && <ScanCamera stream={stream} pages={pages} onShot={add} onRemove={remove} onClose={() => showCamera(null)} />}
       {viewing && !stream && (
         <ScanPageView pages={pages} id={viewing} onShow={setViewing} onRemove={remove} onClose={() => setViewing(null)}
           next={{ label: 'Turn and crop', icon: Crop, run: setEditing }} />
       )}
-      {editing && <Modal title="Turn and crop" onClose={() => setEditing(null)}><ScanEditor page={editing} onDone={(edit) => void applyEdit(editing, edit)} /></Modal>}
+      {editing && <Modal title="Turn and crop" onClose={() => setEditing(null)}><ScanEditor page={editing} onDone={(edit) => applyEdit(editing, edit)} /></Modal>}
       {leaving && (
         <Modal title="Discard these scans?" onClose={() => setLeaving(false)} footer={
           <>

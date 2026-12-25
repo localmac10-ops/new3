@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHUNK_BYTES, isNative, saveNative, shareNative, takeIncoming, toBase64 } from '../core/native';
+import { askFilesAccess, CHUNK_BYTES, filesAccess, isNative, listPdfs, openDevicePdf, saveNative, shareNative, takeIncoming, toBase64 } from '../core/native';
 
 interface Call {
   method: string;
@@ -187,5 +187,93 @@ describe('files handed over by other apps', () => {
 
   it('has nothing to take in a browser', async () => {
     expect(await takeIncoming()).toEqual({ files: [], unreadable: [] });
+  });
+});
+
+describe('the PDFs on the phone', () => {
+  const onPhone = [
+    { id: 'ms-41', name: 'bill.pdf', folder: 'Download', size: 48_213, modified: 1_798_000_000_000 },
+    { id: 'ms-7', name: 'किराया.pdf', folder: '', size: 2_400_000, modified: 1_790_000_000_000 },
+  ];
+
+  it('looks whether access stands without asking, and takes only a plain yes for a yes', async () => {
+    let answer: unknown = { granted: true };
+    const app = fakeApp({ filesAccess: () => answer });
+    expect(await filesAccess()).toBe(true);
+    for (answer of [{ granted: false }, {}, { granted: 'true' }, { granted: 1 }]) expect(await filesAccess()).toBe(false);
+    expect(new Set(app.methods())).toEqual(new Set(['filesAccess']));
+    expect(app.calls[0].options).toEqual({});
+  });
+
+  it('asks Android for access and reports what the user chose', async () => {
+    let app = fakeApp({ askFilesAccess: () => ({ granted: true }) });
+    expect(await askFilesAccess()).toBe(true);
+    expect(app.calls).toEqual([{ method: 'askFilesAccess', options: {} }]);
+    app = fakeApp({ askFilesAccess: () => ({ granted: false }) });
+    expect(await askFilesAccess()).toBe(false);
+    fakeApp({ askFilesAccess: () => { throw new Error('Android could not open its settings. Open them from the home screen.'); } });
+    await expect(askFilesAccess()).rejects.toThrow('Android could not open its settings. Open them from the home screen.');
+  });
+
+  it('hands the list on as it came, newest first, with the note that there are more', async () => {
+    const app = fakeApp({ listPdfs: () => ({ files: onPhone, more: true }) });
+    expect(await listPdfs()).toEqual({ files: onPhone, more: true });
+    expect(app.calls).toEqual([{ method: 'listPdfs', options: {} }]);
+  });
+
+  it('drops entries that can be neither shown nor opened and fills in what is missing', async () => {
+    fakeApp({
+      listPdfs: () => ({
+        files: [{ id: 'a', name: 'kept.pdf' }, { name: 'no id.pdf', folder: 'Download', size: 5, modified: 5 }, { id: 'c', name: '' }, null, { id: 7, name: 'number id.pdf' }, { id: 'e', name: 'odd.pdf', folder: 9, size: '120', modified: 'soon' }],
+      }),
+    });
+    expect(await listPdfs()).toEqual({
+      files: [{ id: 'a', name: 'kept.pdf', folder: '', size: 0, modified: 0 }, { id: 'e', name: 'odd.pdf', folder: '', size: 120, modified: 0 }],
+      more: false,
+    });
+    fakeApp({ listPdfs: () => ({}) });
+    expect(await listPdfs()).toEqual({ files: [], more: false });
+  });
+
+  it('passes on the sentence Android gives when the list cannot be read', async () => {
+    fakeApp({ listPdfs: () => { throw new Error('Redline may not read the files on this phone. Allow it first.'); } });
+    await expect(listPdfs()).rejects.toThrow('Redline may not read the files on this phone. Allow it first.');
+  });
+
+  it('asks for one file by its id, and passes on why it could not be opened', async () => {
+    const app = fakeApp({ openPdf: () => ({}) });
+    expect(await openDevicePdf('ms-41')).toBeUndefined();
+    expect(app.calls).toEqual([{ method: 'openPdf', options: { id: 'ms-41' } }]);
+    fakeApp({ openPdf: () => { throw new Error('bill.pdf was moved or deleted.'); } });
+    await expect(openDevicePdf('ms-41')).rejects.toThrow('bill.pdf was moved or deleted.');
+  });
+
+  it('waits for a person as long as it takes, for the phone two minutes, and for a quick answer half a minute', async () => {
+    vi.useFakeTimers();
+    try {
+      // An app shell that never answers.
+      fakeApp(Object.fromEntries(['filesAccess', 'askFilesAccess', 'listPdfs', 'openPdf'].map((m) => [m, () => new Promise(() => undefined)])));
+      const ended: string[] = [];
+      const watch = (label: string, call: Promise<unknown>) => void call.then(() => ended.push(`${label} answered`), (err: Error) => ended.push(`${label}: ${err.message}`));
+      watch('access', filesAccess());
+      watch('ask', askFilesAccess());
+      watch('list', listPdfs());
+      watch('open', openDevicePdf('ms-41'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(ended).toEqual(['access: Android did not answer. Close Redline, open it again and try once more.']);
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(ended).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ended.slice(1).sort()).toEqual(['list: Android did not answer. Close Redline, open it again and try once more.', 'open: Android did not answer. Close Redline, open it again and try once more.']);
+      // The user may sit on Android's settings screen for as long as they like.
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(ended).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is not there in a browser', async () => {
+    for (const call of [filesAccess(), askFilesAccess(), listPdfs(), openDevicePdf('x')]) await expect(call).rejects.toThrow('This only works in the Android app.');
   });
 });

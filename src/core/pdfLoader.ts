@@ -1,14 +1,15 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import type { FontFamily, FormField, PageDescriptor, PdfRect, SourceMeta, TextLine, ViewBox } from '../types/pdf';
+import type { DocContent, FormField, PageDescriptor, PdfRect, SourceMeta, TextLine, ViewBox } from '../types/pdf';
 import { docStore, newId } from '../store/documentStore';
 import { getBytes, putBlob } from './storage';
 import { clampCanvasSize, getProfile } from './deviceTier';
 import { normalizeRotation, pageRotation } from './coordinates';
+import { livePages } from './docContent';
 import { isPlainDateFormat } from './dateFormat';
 import { disposeCanvas } from './canvasPool';
-import { buildLines, type RawTextItem } from './textLines';
+import { buildLines, fontStyleOf, type RawTextItem } from './textLines';
 import { walkGlyphs, type Glyph, type OpCodes } from './glyphs';
 
 // The legacy build carries the polyfills that older Android WebViews and iOS versions need.
@@ -31,8 +32,13 @@ export class PasswordCancelled extends Error {
   }
 }
 
-/** Opens bytes with pdf.js. The buffer is transferred to the worker and unusable afterwards. */
-export async function openWithPdfjs(data: Uint8Array, ask?: AskPassword): Promise<PDFDocumentProxy> {
+/** A long name is cut in the middle, so the message stays short and the ending that tells files apart stays. */
+const brief = (name: string) => (name.length > 44 ? `${name.slice(0, 26)}…${name.slice(-14)}` : name);
+/** Names the file, because several can be picked at once and only one of them may be bad. */
+const notPdf = (name?: string) => new Error(`${name ? `"${brief(name)}"` : 'This file'} is not a valid PDF, or it is badly damaged.`);
+
+/** Opens bytes with pdf.js. The buffer is transferred to the worker and unusable afterwards. `name` is for the error message. */
+export async function openWithPdfjs(data: Uint8Array, ask?: AskPassword, name?: string): Promise<PDFDocumentProxy> {
   const task = pdfjsLib.getDocument({ data, ...ASSETS, disableWorkerRendering: true });
   let cancelled = false;
   if (ask) {
@@ -49,8 +55,7 @@ export async function openWithPdfjs(data: Uint8Array, ask?: AskPassword): Promis
     return (await task.promise) as PDFDocumentProxy;
   } catch (err) {
     if (cancelled) throw new PasswordCancelled();
-    const name = (err as Error).name;
-    if (name === 'InvalidPDFException') throw new Error('This file is not a valid PDF, or it is badly damaged.');
+    if ((err as Error).name === 'InvalidPDFException') throw notPdf(name);
     throw err;
   }
 }
@@ -114,12 +119,12 @@ export function looksLikePdf(bytes: Uint8Array): boolean {
 }
 
 export async function importPdf(bytes: Uint8Array, name: string, ask?: AskPassword): Promise<LoadedSource> {
-  if (!looksLikePdf(bytes)) throw new Error('This file is not a valid PDF, or it is badly damaged.');
+  if (!looksLikePdf(bytes)) throw notPdf(name);
   const id = newId();
   const blobKey = `pdf-${id}`;
   let size = bytes.byteLength;
   const original = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
-  let doc = await openWithPdfjs(bytes, ask);
+  let doc = await openWithPdfjs(bytes, ask, name);
   let unlocked = false;
   const meta = await doc.getMetadata().catch(() => null);
   if ((meta?.info as { EncryptFilterName?: string | null } | undefined)?.EncryptFilterName) {
@@ -156,7 +161,9 @@ export async function releaseUnusedDocs(): Promise<void> {
   for (const [id, p] of [...openDocs]) {
     if (used.has(id)) continue;
     openDocs.delete(id);
+    fieldPages.delete(id);
     textCache.clear();
+    styledCache.clear();
     await p.then(closePdfjs).catch(() => undefined);
   }
 }
@@ -234,16 +241,24 @@ export async function renderPageBlob(page: PageDescriptor, scale: number, type =
 const textCache = new Map<string, TextLine[]>();
 const TEXT_CACHE_PAGES = 16;
 
-function fontTraits(p: PDFPageProxy, fontName: string, family: string): { fontFamily: FontFamily; bold: boolean; italic: boolean } {
-  let name = '';
+/** A font as drawing loads it. Only a document opened with `fontExtraProperties` carries the last three. */
+interface LoadedFont {
+  bold?: boolean;
+  italic?: boolean;
+  black?: boolean;
+  name?: string;
+  isSerifFont?: boolean;
+  isMonospace?: boolean;
+}
+
+function fontTraits(p: PDFPageProxy, fontName: string, generic: string): ReturnType<typeof fontStyleOf> {
+  let font: LoadedFont = {};
   try {
-    if (p.commonObjs.has(fontName)) name = (p.commonObjs.get(fontName) as { name?: string }).name ?? '';
+    if (p.commonObjs.has(fontName)) font = p.commonObjs.get(fontName) as LoadedFont;
   } catch {
     // font not resolved yet: the generic family is enough
   }
-  const mono = /mono|courier|consol/i.test(name) || family === 'monospace';
-  const serif = /times|georgia|garamond|roman|cambria|palatino|minion/i.test(name) || family === 'serif';
-  return { fontFamily: mono ? 'Courier' : serif ? 'TimesRoman' : 'Helvetica', bold: /bold|black|heavy|semibold/i.test(name), italic: /italic|oblique/i.test(name) };
+  return fontStyleOf({ name: font.name, generic, bold: font.bold, italic: font.italic, black: font.black, serif: font.isSerifFont, mono: font.isMonospace });
 }
 
 export async function linesOfPdfPage(p: PDFPageProxy): Promise<TextLine[]> {
@@ -261,6 +276,51 @@ export async function linesOfPdfPage(p: PDFPageProxy): Promise<TextLine[]> {
     });
   }
   return buildLines(items);
+}
+
+const styledCache = new Map<string, Promise<TextLine[]>>();
+const STYLED_CACHE_PAGES = 8;
+/** A second copy of the file is open while the fonts are read. Above this size the copy is not worth the memory. */
+const STYLE_PROBE_MAX_BYTES = 64_000_000;
+
+/**
+ * The same lines as `getTextLines`, with the weight and slant of their fonts.
+ * pdf.js only hands out a font's real name ("Helvetica-Bold") when the document is opened with `fontExtraProperties`,
+ * which keeps every font file in memory. So the page is read once more from a short-lived copy, only when a line is about to be edited.
+ */
+function styledLines(page: PageDescriptor): Promise<TextLine[]> {
+  const key = `${page.sourceDocId}:${page.sourcePageIndex}`;
+  let job = styledCache.get(key);
+  if (!job) {
+    job = (async () => {
+      const src = docStore.get().content?.sources[page.sourceDocId];
+      if (!src || src.size > STYLE_PROBE_MAX_BYTES) return [];
+      const task = pdfjsLib.getDocument({ data: await getBytes(src.blobKey), ...ASSETS, disableWorkerRendering: true, fontExtraProperties: true });
+      try {
+        const p = await (await task.promise).getPage(page.sourcePageIndex + 1);
+        // Fonts reach this thread with the drawing instructions, not with the text.
+        await p.getOperatorList({ annotationMode: pdfjsLib.AnnotationMode.DISABLE });
+        return await linesOfPdfPage(p);
+      } finally {
+        await task.destroy();
+      }
+    })();
+    job.catch(() => styledCache.delete(key));
+    styledCache.set(key, job);
+    if (styledCache.size > STYLED_CACHE_PAGES) styledCache.delete(styledCache.keys().next().value as string);
+  }
+  return job;
+}
+
+/** `line` with the family, weight and slant its font really has. Falls back to the line as it is. */
+export async function withFontStyle(page: PageDescriptor, line: TextLine): Promise<TextLine> {
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
+  try {
+    const twin = (await styledLines(page)).find((l) => l.text === line.text && l.rot === line.rot && near(l.rect.x, line.rect.x) && near(l.rect.y, line.rect.y));
+    return twin ? { ...line, fontFamily: twin.fontFamily, bold: twin.bold, italic: twin.italic } : line;
+  } catch {
+    return line;
+  }
 }
 
 /** Exact position of every character on a page. */
@@ -310,6 +370,35 @@ interface RawWidget {
 
 export async function getFormFields(page: PageDescriptor): Promise<FormField[]> {
   return formFieldsOfPdfPage(await getPdfPage(page));
+}
+
+const fieldPages = new Map<string, Promise<Set<number>>>();
+
+/** Pages of a source file, counted from zero, that carry form fields. */
+function pagesWithFields(sourceId: string): Promise<Set<number>> {
+  let job = fieldPages.get(sourceId);
+  if (!job) {
+    job = getSourceDoc(sourceId).then(async (doc) => {
+      const fields = (await doc.getFieldObjects()) as Map<string, { page?: number }[]> | Record<string, { page?: number }[]> | null;
+      const lists = fields instanceof Map ? [...fields.values()] : Object.values(fields ?? {});
+      // A field without a place on a page has page -1.
+      return new Set(lists.flat().map((f) => f.page ?? -1).filter((n) => n >= 0));
+    });
+    job.catch(() => fieldPages.delete(sourceId));
+    fieldPages.set(sourceId, job);
+  }
+  return job;
+}
+
+/** Whether the document, as it is now, has anything a form reader could fill in: its own fields on pages still there, or new ones. */
+export async function hasFillableFields(content: DocContent): Promise<boolean> {
+  if (content.formFields.some((f) => !f.fromExistingPdf)) return true;
+  const pages = livePages(content);
+  for (const id of new Set(pages.map((p) => p.sourceDocId))) {
+    const withFields = await pagesWithFields(id);
+    if (pages.some((p) => p.sourceDocId === id && withFields.has(p.sourcePageIndex))) return true;
+  }
+  return false;
 }
 
 export async function formFieldsOfPdfPage(p: PDFPageProxy): Promise<FormField[]> {

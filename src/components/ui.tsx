@@ -73,7 +73,7 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           aria-checked={v === value}
           onClick={() => onChange(v)}
           className={cx(
-            'flex min-h-10 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[13px] font-semibold transition-colors',
+            'flex min-h-11 flex-1 items-center justify-center gap-1 rounded-lg px-1.5 text-[13px] font-semibold transition-colors',
             v === value ? 'bg-raised text-fog-50 shadow-sm' : 'text-fog-400 hover:text-fog-100',
           )}
         >
@@ -128,7 +128,21 @@ export function Labeled({ label, children }: { label: string; children: ReactNod
   );
 }
 
+/** A mark that can be seen on this colour. */
+const inkOn = (hex: string) => {
+  const n = parseInt(hex.replace('#', '').padEnd(6, '0').slice(0, 6), 16);
+  return ((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114 > 150 ? '#111827' : '#ffffff';
+};
+/** Ring and tick together show the choice on every swatch, a black one on the dark panel included. */
+const PICKED = 'outline-2 outline-offset-2 outline-fog-50';
+
 export function Swatches({ colors, value, onChange, label }: { colors: string[]; value: string; onChange(c: string): void; label: string }) {
+  const is = (c: string) => c.toLowerCase() === value.toLowerCase();
+  // A colour that is none of the swatches, such as one sampled from the page, belongs to the picker.
+  const custom = !colors.some(is);
+  const tick = (on: string) => (
+    <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke={inkOn(on)} strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+  );
   return (
     <div role="radiogroup" aria-label={label} className="flex items-center gap-1">
       {colors.map((c) => (
@@ -136,20 +150,22 @@ export function Swatches({ colors, value, onChange, label }: { colors: string[];
           key={c}
           type="button"
           role="radio"
-          aria-checked={c.toLowerCase() === value.toLowerCase()}
+          aria-checked={is(c)}
           aria-label={`Colour ${c}`}
           onClick={() => onChange(c)}
-          className="flex size-10 items-center justify-center rounded-full"
+          className="flex size-11 items-center justify-center rounded-full"
         >
-          <span
-            className={cx('size-6 rounded-full ring-1 ring-line/25', c.toLowerCase() === value.toLowerCase() && 'outline-2 outline-offset-3 outline-fog-50')}
-            style={{ background: c }}
-          />
+          <span className={cx('flex size-6 items-center justify-center rounded-full ring-1 ring-fog-400/70', is(c) && PICKED)} style={{ background: c }}>
+            {is(c) && tick(c)}
+          </span>
         </button>
       ))}
-      <label className="relative flex size-10 cursor-pointer items-center justify-center" title="Custom colour">
+      <label className="relative flex size-11 cursor-pointer items-center justify-center" title="Custom colour">
         <span className="sr-only">Custom colour</span>
-        <span aria-hidden className="size-6 rounded-full ring-1 ring-line/25" style={{ background: 'conic-gradient(#ff5b5b, #ffd84d, #4ddb8b, #4db8ff, #a06bff, #ff5b5b)' }} />
+        <span aria-hidden data-custom={custom || undefined} className={cx('flex size-6 items-center justify-center rounded-full ring-1 ring-fog-400/70', custom && PICKED)}
+          style={{ background: 'conic-gradient(#ff5b5b, #ffd84d, #4ddb8b, #4db8ff, #a06bff, #ff5b5b)' }}>
+          {custom && <span className="flex size-4 items-center justify-center rounded-full ring-1 ring-white/80" style={{ background: value }} />}
+        </span>
         <input type="color" value={value} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 size-full cursor-pointer opacity-0" />
       </label>
     </div>
@@ -250,7 +266,8 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
     if (e.key !== 'Tab' || !box.current) return;
     const items = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled),input,textarea,select,a[href]')];
     const [first, last] = [items[0], items[items.length - 1]];
-    if (e.shiftKey && document.activeElement === first) {
+    // The box itself holds focus right after opening. Going back from there must stay inside too.
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === box.current)) {
       e.preventDefault();
       last?.focus();
     } else if (!e.shiftKey && document.activeElement === last) {

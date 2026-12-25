@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { Check, Download, Minimize2 } from 'lucide-react';
+import { useEffect, useRef, useState, type Ref } from 'react';
+import { Check, Download, Minimize2, Replace } from 'lucide-react';
 import type { CompressionPreset } from '../../types/pdf';
 import { PRESETS, SIZE_LIMITS, type CompressionResult } from '../../core/compressionEngine';
 import { compressCurrent, downloadBlob, useCompressed as applyCompressed } from '../../store/session';
+import { compressStore, freshCopy, useCompress } from '../../store/compressStore';
 import { toast, useUi } from '../../store/uiStore';
-import { useDoc } from '../../store/documentStore';
+import { docStore, useDoc } from '../../store/documentStore';
 import { isNative } from '../../core/native';
 import { useProfile } from '../hooks';
 import { CompareLoupe } from './CompareLoupe';
@@ -19,13 +20,33 @@ export default function CompressPanel() {
   const { maxCanvasPixels } = useProfile();
   const [level, setLevel] = useState<CompressionPreset>('ebook');
   const [gray, setGray] = useState(false);
-  const [out, setOut] = useState<{ result: CompressionResult; original: Uint8Array<ArrayBuffer>; for: typeof content } | null>(null);
-  const shown = out && out.for === content ? out : null; // edits make an old result stale
+  const shown = freshCopy(useCompress((s) => s.copy), content); // edits make an old result stale
+  /** Sizes of the copy that replaced the open document, until the document changes again. */
+  const [applied, setApplied] = useState<{ before: number; after: number; at: typeof content } | null>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const [made, setMade] = useState(0);
+
+  // The result appears below the button, usually under the fold of the phone's panel. Bring it up: it is the answer.
+  useEffect(() => {
+    if (!made) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    card.current?.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+  }, [made]);
 
   const run = async () => {
-    setOut(null);
+    compressStore.set({ copy: null });
+    setApplied(null);
     const r = await compressCurrent(level, level === 'screen' && gray);
-    if (r) setOut({ ...r, for: content });
+    if (!r || !content) return;
+    compressStore.set({ copy: { ...r, level, madeFrom: content } });
+    setMade((n) => n + 1);
+  };
+  const apply = async (r: CompressionResult) => {
+    await applyCompressed(r.bytes);
+    // The copy is dropped by the store once the document has really changed. A failed swap keeps the card.
+    if (compressStore.get().copy) return;
+    setApplied({ before: r.before, after: r.after, at: docStore.get().content });
+    toast('The smaller version is now open. Undo brings the original back.', 'success');
   };
   return (
     <>
@@ -46,18 +67,31 @@ export default function CompressPanel() {
       )}
       {level === 'screen' && <Toggle label="Grayscale images" hint="Photos and scans lose their colour. Text and drawings keep theirs." checked={gray} onChange={setGray} />}
       <Button tone="primary" icon={Minimize2} wide onClick={() => void run()}>Compress</Button>
-      {shown && <Result {...shown} name={name} page={current} onApplied={() => setOut(null)} />}
+      {shown && <Result ref={card} result={shown.result} original={shown.original} name={name} page={current} onApply={() => void apply(shown.result)} />}
+      {!shown && applied && applied.at === content && (
+        <p role="status" data-testid="compress-applied" className="rise flex items-start gap-2 border-t border-line/6 pt-4 text-[13px] leading-relaxed text-fog-300">
+          <Check size={16} strokeWidth={2.5} className="mt-0.5 shrink-0 text-ok" aria-hidden />
+          <span>The open document is now the smaller version: {formatBytes(applied.after)}, was {formatBytes(applied.before)}. Save writes this one. Undo brings the original back.</span>
+        </p>
+      )}
     </>
   );
 }
 
-function Result({ result: r, original, name, page, onApplied }: {
-  result: CompressionResult; original: Uint8Array<ArrayBuffer>; name: string; page: number; onApplied(): void;
+function Result({ result: r, original, name, page, onApply, ref }: {
+  result: CompressionResult; original: Uint8Array<ArrayBuffer>; name: string; page: number; onApply(): void; ref: Ref<HTMLDivElement>;
 }) {
   const saved = 1 - r.after / r.before;
   return (
-    <div className="rise space-y-4 border-t border-line/6 pt-4" data-testid="compress-result">
+    <div ref={ref} className="rise scroll-mt-1 space-y-4 border-t border-line/6 pt-4" data-testid="compress-result">
       <div>
+        {/* Announced when it appears, and still a heading to jump to. */}
+        <div role="status">
+          <h3 className={cx('mb-1 flex items-center gap-1.5 text-[13px] font-semibold', r.improved ? 'text-ok' : 'text-fog-300')}>
+            {r.improved && <Check size={15} strokeWidth={3} aria-hidden />}
+            {r.improved ? 'A smaller copy is ready. Nothing is saved yet.' : 'No smaller copy was made.'}
+          </h3>
+        </div>
         <p className="text-2xl font-semibold tabular-nums tracking-tight">{formatBytes(r.after)}</p>
         <p className="text-[13px] text-fog-400">
           {r.improved
@@ -66,6 +100,21 @@ function Result({ result: r, original, name, page, onApplied }: {
         </p>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-ink-700"><div className="h-full rounded-full bg-red-line" style={{ width: `${Math.max(1, (r.after / r.before) * 100)}%` }} /></div>
+      {r.improved && (
+        <div className="space-y-2">
+          <Button tone="primary" icon={Download} wide onClick={() => void downloadBlob(new Blob([r.bytes], { type: 'application/pdf' }), `${name}-small.pdf`)}>
+            {isNative() ? 'Save the smaller copy to this device' : 'Download the smaller copy'}
+          </Button>
+          <Button icon={Replace} wide onClick={onApply}>Replace the open document with it</Button>
+          <Hint>
+            The open document is still the {formatBytes(r.before)} one. {isNative() ? 'Saving the copy' : 'Downloading'} leaves it that way.
+            Replacing it makes Save and every later edit use the smaller version, and Undo brings the original back.
+          </Hint>
+        </div>
+      )}
+      {r.imagesTooLarge > 0 && (
+        <Hint>{r.imagesTooLarge === 1 ? 'One image holds' : `${r.imagesTooLarge} images hold`} more pixels than this device can work on, and {r.imagesTooLarge === 1 ? 'was' : 'were'} left as {r.imagesTooLarge === 1 ? 'it is' : 'they are'}.</Hint>
+      )}
       <div>
         <p className="mb-2 text-[13px] font-medium text-fog-200">Fits upload limits of</p>
         <ul className="flex flex-wrap gap-1.5">
@@ -79,20 +128,9 @@ function Result({ result: r, original, name, page, onApplied }: {
             );
           })}
         </ul>
+        <Hint>Size limits differ between sites. Check the exact number your portal asks for.</Hint>
       </div>
-      {r.improved && (
-        <>
-          <CompareLoupe before={original} after={r.bytes} page={page} />
-          <div className="flex gap-2">
-            <Button className="flex-1" onClick={() => void applyCompressed(r.bytes).then(() => {
-              onApplied();
-              toast('The smaller version is now open. Undo brings the original back.', 'success');
-            })}>Keep editing it</Button>
-            <Button tone="primary" icon={Download} className="flex-1" onClick={() => void downloadBlob(new Blob([r.bytes], { type: 'application/pdf' }), `${name}-small.pdf`)}>{isNative() ? 'Save to device' : 'Download'}</Button>
-          </div>
-        </>
-      )}
-      <Hint>Size limits differ between sites. Check the exact number your portal asks for.</Hint>
+      {r.improved && <CompareLoupe before={original} after={r.bytes} page={page} />}
     </div>
   );
 }

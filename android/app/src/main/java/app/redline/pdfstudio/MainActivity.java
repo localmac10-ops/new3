@@ -38,6 +38,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RedlineFilesPlugin.class);
         bridgeBuilder.addWebViewListener(pageWatch);
         super.onCreate(savedInstanceState);
+        // From here on the page gets no file by URL but the copies made for it: see PageFiles.
+        bridge.setWebViewClient(new PageFiles(bridge, TempFiles.incoming(this)));
         EdgeToEdge.enable(this);
 
         getOnBackPressedDispatcher().addCallback(this, backToThePage);

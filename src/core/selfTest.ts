@@ -8,6 +8,8 @@ export interface SelfCheck {
   label: string;
   ok: boolean;
   detail: string;
+  /** Not needed for Redline to work offline: when it is not `ok`, that is a note, not a failure. */
+  optional?: boolean;
 }
 
 export const OCR_MODELS = ['/tessdata/eng.traineddata.gz', '/tessdata/hin.traineddata.gz'];
@@ -140,9 +142,12 @@ export async function runSelfTest(): Promise<SelfCheck[]> {
       }
       return 'Created a page and read its text back.';
     }),
-    native ? await check('OCR works', ocrStarts) : await check('OCR pack stored', async () => {
-      if (!(await ocrPackReady())) throw new Error('Not downloaded. Get it below to use OCR offline.');
-      return 'Hindi and English are on this device.';
-    }),
+    // In a browser the OCR pack is an extra download. Without it everything but OCR still works offline.
+    native ? await check('OCR works', ocrStarts) : {
+      optional: true, label: 'OCR pack (optional)',
+      ...(await ocrPackReady().catch(() => false)
+        ? { ok: true, detail: 'Hindi and English are on this device. OCR works offline too.' }
+        : { ok: false, detail: 'Not downloaded. Everything else works offline. OCR needs a connection until you get the pack below.' }),
+    },
   ];
 }

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFOperator, PDFRawStream, PDFString, StandardFonts, type PDFOperatorNames } from 'pdf-lib';
 import type { PdfRect, TextLine } from '../types/pdf';
-import { applyRedactions, auditRedaction, auditTerms } from '../core/redactionEngine';
-import { findMatches, literalPattern, PATTERNS, textUnder } from '../core/redactionMarks';
+import { applyRedactions, auditRedaction } from '../core/redactionEngine';
+import { needlesOf } from '../core/redactionTerms';
+import { findMatches, literalPattern, notYetMarked, PATTERNS, searchSummary, textUnder } from '../core/redactionMarks';
 import { contains } from '../core/coordinates';
 import { buildPdf } from '../core/pdfExporter';
 import { loadPdf } from '../core/pdfOps';
@@ -111,10 +112,39 @@ describe('finding text', () => {
     ['aadhaar', 'uid 2345 6789 0123, 1234-5678-9012 or 234567890123, year 2024', ['2345 6789 0123', '1234-5678-9012', '234567890123']],
     ['currency', 'Rs. 18,500 or ₹1,20,000/- or $1,234.56, £20 and € 7,5', ['Rs. 18,500', '₹1,20,000/-', '$1,234.56', '£20', '€ 7,5']],
     ['currency', 'Rs 5 lakh, INR 200, 1.234,56 € and 1 500 €', ['Rs 5 lakh', 'INR 200', '1.234,56 €', '1 500 €']],
-    ['currency', 'cars 500, 18,500 rupees, section 4', []],
+    ['currency', '18,500 rupees, 1 rupee, 2.5 lakh, 3 crore rupees, 40 dollars and 1.5 million euros', ['18,500 rupees', '1 rupee', '2.5 lakh', '3 crore rupees', '40 dollars', '1.5 million euros']],
+    ['currency', '99 USD, 500 Rs., 20k pounds, 750 inr or 18,500/-', ['99 USD', '500 Rs.', '20k pounds', '750 inr', '18,500/-']],
+    ['currency', 'cars 500, section 4, page 12 of 30, in 2024, call 98765 43210 or 022-2345-6789', []],
+    ['currency', '5 lakes, 3 cranes, 4 millions of people, 2 million people, 7 kg, 20 eurostars, 10k runs, 1,234.56', []],
     ['pan', 'PAN ABCDE1234F but not ABCDE12345', ['ABCDE1234F']],
   ] as const)('recognises %s', (key, text, expected) => {
     expect([...text.matchAll(PATTERNS[key].re)].map((m) => m[0])).toEqual(expected);
+  });
+
+  it('does not mark the same place twice', () => {
+    const at = (x: number, pageId = 'p1') => ({ ...makeMark(pageRef({ id: pageId }), { x, y: 700, width: 80, height: 14 }, 'Asha Verma', 'Search', '#000000') });
+    const existing = [at(60), at(300)];
+    // The same search again finds the same boxes, give or take rounding.
+    expect(notYetMarked([at(60.2), at(300)], existing)).toEqual([]);
+    const [next, other, ...rest] = notYetMarked([at(60), at(61), at(60, 'p2'), at(61)], existing);
+    expect([next.rect.x, next.pageId, other.rect.x, other.pageId, rest.length]).toEqual([61, 'p1', 60, 'p2', 0]);
+  });
+
+  it('says what a search did, and blames scanning only where a page has no text', () => {
+    expect(searchSummary(3, 0, 0)).toBe('Marked 3 matches. Check them before applying.');
+    expect(searchSummary(1, 2, 1)).toBe('Marked 1 match. Check them before applying. 2 more were marked already.');
+    expect(searchSummary(0, 5, 0)).toBe('Already marked.');
+    expect(searchSummary(0, 0, 0)).toBe('No matches.');
+    expect(searchSummary(0, 0, 2)).toBe('No matches. Scanned pages need OCR first.');
+  });
+
+  it('keeps the lines of a drawn mark apart', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([600, 800]);
+    ['Patient: John Smith', 'DOB 01/02/1980', 'not covered'].forEach((t, i) => page.drawText(t, { x: 50, y: 700 - i * 20, size: 14, font }));
+    const { lines, glyphs } = await scan(doc);
+    expect(textUnder(lines, glyphs, { x: 40, y: 672, width: 300, height: 46 })).toBe('Patient: John Smith\nDOB 01/02/1980');
   });
 
   it('searches literally, ignoring case and spacing', () => {
@@ -173,6 +203,6 @@ describe('redaction', () => {
   });
 
   it('does not search for fragments that match everywhere', () => {
-    expect(auditTerms(['ab', ' Asha  Verma ', 'asha verma'])).toEqual(['asha verma']);
+    expect(needlesOf(['ab', ' Asha  Verma ', 'asha verma']).lines.map((l) => l.text)).toEqual(['asha verma']);
   });
 });

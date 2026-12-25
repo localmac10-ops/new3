@@ -53,6 +53,17 @@ export type OcrWorkerResponse =
 /** Cuts a photographed signature out of its paper. Answered with the cropped size. */
 export type SignatureCutoutRequest = Pick<Extract<ImagePrepRequest, { op: 'SCAN_FILTER' }>, 'id' | 'width' | 'height' | 'rgbaBuffer'> & { op: 'SIGNATURE_CUTOUT' };
 
+/** A four-cornered area of an image: top left, top right, bottom right, bottom left, each 0..1 from the image's top left. */
+type Quad = import('../core/docDetect').Quad;
+
+/** Pulls the area inside `quad` straight to `outWidth` by `outHeight` pixels, then filters it. Answered with the new size. */
+export type ScanWarpRequest = Pick<Extract<ImagePrepRequest, { op: 'SCAN_FILTER' }>, 'id' | 'width' | 'height' | 'rgbaBuffer' | 'filter'> & { op: 'SCAN_WARP'; quad: Quad; outWidth: number; outHeight: number };
+
+/** Looks for a sheet of paper in a small photo. */
+export type PageFindRequest = Pick<SignatureCutoutRequest, 'id' | 'width' | 'height' | 'rgbaBuffer'> & { op: 'FIND_PAGE' };
+/** `quad` is null when no sheet stands out. */
+export type PageFindResponse = { id: string; ok: true; quad: Quad | null };
+
 /** One language model. */
 export type OcrLang = 'eng' | 'hin';
 

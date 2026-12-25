@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, EyeOff, RotateCw, Share2 } from 'lucide-react';
+import { Check, Download, EyeOff, Minimize2, RotateCw, Share2 } from 'lucide-react';
 import { docStore, useDoc } from '../../store/documentStore';
-import { canShare, countMarks, downloadBlob, exportDocument, shareBlob } from '../../store/session';
+import { canShare, countMarks, downloadBlob, exportDocument, shareBlob, useCompressed as applyCompressed } from '../../store/session';
+import { compressStore, freshCopy, useCompress } from '../../store/compressStore';
 import { isNative } from '../../core/native';
+import { hasFillableFields } from '../../core/pdfLoader';
 import { setTool, uiStore } from '../../store/uiStore';
 import { Button, formatBytes, Hint, inputClass, Labeled, Modal, Segmented, Toggle } from '../ui';
 
@@ -17,6 +19,22 @@ export default function ExportModal() {
   const [tries, setTries] = useState(0);
   const run = useRef(0);
   const marks = countMarks(content);
+  // Compress made a smaller copy that was neither downloaded into the document nor dropped. Saving must not pass over it in silence.
+  const smaller = freshCopy(useCompress((s) => s.copy), content);
+  const offer = smaller?.result.improved ? smaller.result : null;
+  const [switched, setSwitched] = useState<{ before: number; after: number } | null>(null);
+  // Only a document with form fields is asked what to do with them.
+  const [fields, setFields] = useState(false);
+  useEffect(() => {
+    if (!content) return setFields(false);
+    let live = true;
+    // When the file cannot be asked, the choice stays: flattening nothing does no harm.
+    void hasFillableFields(content).then((yes) => live && setFields(yes), () => live && setFields(true));
+    return () => {
+      live = false;
+    };
+  }, [content]);
+  const flat = flatten && fields;
   const close = () => uiStore.set({ modal: null });
 
   // The file is built before the buttons unlock: sharing must start right on the tap.
@@ -27,7 +45,7 @@ export default function ExportModal() {
     setFailed(false);
     // A build nobody waits for any more (a switch was flipped, the dialog closed) stops at once.
     const stale = new AbortController();
-    void exportDocument({ flattenForms: flatten, stripMetadata: strip }, stale.signal).then((b) => {
+    void exportDocument({ flattenForms: flat, stripMetadata: strip }, stale.signal).then((b) => {
       if (ticket !== run.current) return;
       setBlob(b ?? null);
       // The reason was already shown. Without this the button would say "Preparing" for ever.
@@ -38,7 +56,7 @@ export default function ExportModal() {
       stale.abort();
     };
     // `content`: files from another app can be added to the document while this dialog is open.
-  }, [flatten, strip, marks, tries, content]);
+  }, [flat, strip, marks, tries, content]);
 
   const fileName = `${name.trim().replace(/[\\/:*?"<>|]+/g, '-') || 'document'}.pdf`;
   if (marks > 0) {
@@ -77,19 +95,44 @@ export default function ExportModal() {
         {failed ? (
           <Button tone="primary" icon={RotateCw} className="flex-1" onClick={() => setTries((n) => n + 1)}>Try again</Button>
         ) : (
-          <Button tone="primary" icon={Download} className="flex-1" disabled={!blob || busy} onClick={() => void deliver((b, n) => downloadBlob(b, n, true), close)}>
+          <Button tone={offer ? 'secondary' : 'primary'} icon={Download} className="flex-1" disabled={!blob || busy} onClick={() => void deliver((b, n) => downloadBlob(b, n, true), close)}>
             {blob ? `${isNative() ? 'Save to device' : 'Download'}, ${formatBytes(blob.size)}` : 'Preparing'}
           </Button>
         )}
       </>
     }>
+      {offer && (
+        <div data-testid="smaller-offer" className="space-y-3 rounded-xl bg-red-line/10 p-3 ring-1 ring-inset ring-red-line/40">
+          <div>
+            <p className="text-sm font-semibold text-fog-50">This saves the full-size document</p>
+            <p className="text-[13px] leading-relaxed text-fog-300">
+              Compress made a smaller copy of {formatBytes(offer.after)}, but the open document is still the {formatBytes(offer.before)} one, and that is what gets saved here.
+            </p>
+          </div>
+          <Button tone="primary" icon={Minimize2} wide disabled={busy} onClick={() => {
+            setBusy(true);
+            void applyCompressed(offer.bytes).then(() => {
+              // The store drops the copy once the document has really been replaced.
+              if (!compressStore.get().copy) setSwitched({ before: offer.before, after: offer.after });
+            }).finally(() => setBusy(false));
+          }}>Save the smaller version instead</Button>
+        </div>
+      )}
+      {!offer && switched && (
+        <p role="status" data-testid="smaller-used" className="flex items-start gap-2 text-[13px] leading-relaxed text-fog-300">
+          <Check size={16} strokeWidth={2.5} className="mt-0.5 shrink-0 text-ok" aria-hidden />
+          <span>The smaller version is now the open document: {formatBytes(switched.after)}, was {formatBytes(switched.before)}. Undo brings the original back.</span>
+        </p>
+      )}
       <Labeled label="File name"><input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} /></Labeled>
-      <div className="space-y-2">
-        <p className="text-[13px] font-medium text-fog-200">Form fields</p>
-        <Segmented label="Form fields" value={flatten ? 'flat' : 'live'} onChange={(v) => setFlatten(v === 'flat')} options={[{ value: 'live', label: 'Keep fillable' }, { value: 'flat', label: 'Flatten' }]} />
-        {flatten && <Hint>Answers become plain page content that nobody can edit.</Hint>}
-        <Toggle label="Remove metadata" hint="Author, title, dates, software and XMP data" checked={strip} onChange={setStrip} />
-      </div>
+      {fields && (
+        <div className="space-y-2">
+          <p className="text-[13px] font-medium text-fog-200">Form fields</p>
+          <Segmented label="Form fields" value={flatten ? 'flat' : 'live'} onChange={(v) => setFlatten(v === 'flat')} options={[{ value: 'live', label: 'Keep fillable' }, { value: 'flat', label: 'Flatten' }]} />
+          {flatten && <Hint>Answers become plain page content that nobody can edit.</Hint>}
+        </div>
+      )}
+      <Toggle label="Remove metadata" hint="Author, title, dates, software and XMP data" checked={strip} onChange={setStrip} />
     </Modal>
   );
 }

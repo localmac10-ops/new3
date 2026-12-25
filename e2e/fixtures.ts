@@ -62,11 +62,12 @@ export async function imagePdf(name: string, jpeg: Buffer, w = 595, h = 842): Pr
  * Allowed: failed fetches while a test is offline, and Tesseract's own notes about old parameters.
  */
 export const test = base.extend<{ guard: void }>({
-  guard: [async ({ page, context }, use) => {
+  guard: [async ({ page, context, baseURL }, use) => {
     const problems: string[] = [];
+    const home = new URL(baseURL ?? 'http://localhost:4173').origin;
     context.on('request', (r) => {
       const url = new URL(r.url());
-      if (/^https?:$/.test(url.protocol) && url.origin !== 'http://localhost:4173') problems.push(`external request: ${r.url()}`);
+      if (/^https?:$/.test(url.protocol) && url.origin !== home) problems.push(`external request: ${r.url()}`);
     });
     page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
     page.on('console', (m) => {

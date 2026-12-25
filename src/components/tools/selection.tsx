@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react';
+import { Trash2, type LucideIcon } from 'lucide-react';
 import type { DocContent, Layer } from '../../types/pdf';
 import { removeItems, useDoc } from '../../store/documentStore';
 import { uiStore, useUi } from '../../store/uiStore';
@@ -10,9 +10,10 @@ export function useSelected<L extends Layer>(layer: L): DocContent[L][number] | 
   return useDoc((s) => s.content?.[layer].find((x) => x.id === id) ?? null);
 }
 
-export const DeleteSelected = ({ id }: { id: string }) => (
-  <Button icon={Trash2} wide onClick={() => {
+/** `label` says what goes away when "Delete" alone could be misread. */
+export const DeleteSelected = ({ id, label = 'Delete', icon = Trash2 }: { id: string; label?: string; icon?: LucideIcon }) => (
+  <Button icon={icon} wide onClick={() => {
     uiStore.set({ selectedId: null });
     removeItems('Delete', [id]);
-  }}>Delete</Button>
+  }}>{label}</Button>
 );

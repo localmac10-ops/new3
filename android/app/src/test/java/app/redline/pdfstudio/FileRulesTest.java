@@ -1,13 +1,17 @@
 package app.redline.pdfstudio;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.function.BooleanSupplier;
@@ -345,5 +349,125 @@ public class FileRulesTest {
     public void aNegativeSizeCountsAsUnknown() {
         assertTrue(FileRules.wasNewDocument(-1L, () -> true));
         assertFalse(FileRules.wasNewDocument(-1L, () -> false));
+    }
+
+    // What the page may fetch by URL
+
+    private static final String CACHE = "/data/user/0/app.redline.pdfstudio/cache";
+
+    @Test
+    public void theRoutesThatServeFilesFromOutsideTheAppAreKnown() {
+        assertTrue(FileRules.isFileRequest("/_capacitor_file_/storage/emulated/0/DCIM/Camera/photo.jpg"));
+        assertTrue(FileRules.isFileRequest("/_capacitor_file_" + CACHE + "/incoming/0123/document.pdf"));
+        assertTrue(FileRules.isFileRequest("/_capacitor_content_/media/external/file/41"));
+        assertFalse(FileRules.isFileRequest("/"));
+        assertFalse(FileRules.isFileRequest("/index.html"));
+        assertFalse(FileRules.isFileRequest("/assets/_capacitor_file_.js"));
+        assertFalse(FileRules.isFileRequest(null));
+    }
+
+    @Test
+    public void thePageMayFetchTheCopiesMadeForItAndNothingElse() throws IOException {
+        File cache = temp.newFolder("cache");
+        File incoming = new File(cache, "incoming");
+        File copy = new File(incoming, "0123456789abcdef0123456789abcdef/document.pdf");
+        assertTrue(copy.getParentFile().mkdirs());
+        assertTrue(copy.createNewFile());
+        File storage = temp.newFolder("storage");
+        File photo = new File(storage, "DCIM/photo.jpg");
+        assertTrue(photo.getParentFile().mkdirs());
+        assertTrue(photo.createNewFile());
+        File export = new File(cache, "outgoing/0123456789abcdef0123456789abcdef/export.pdf");
+        assertTrue(export.getParentFile().mkdirs());
+        assertTrue(export.createNewFile());
+
+        assertTrue(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + copy.getPath()));
+
+        // The app may read the whole storage once the user allowed it. The page is not handed that by URL.
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + photo.getPath()));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + export.getPath()));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + cache.getPath() + "/incoming-other/a.pdf"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + incoming.getPath()));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + incoming.getPath() + "/../../storage/DCIM/photo.jpg"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + incoming.getPath() + "/x/../../outgoing/0123456789abcdef0123456789abcdef/export.pdf"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + copy.getPath() + "\0.jpg"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_content_/media/external/file/41"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/index.html"));
+        assertFalse(FileRules.isForIncomingCopy(incoming, null));
+
+        // A link in the incoming folder does not lead the page out of it.
+        File link = new File(incoming, "link");
+        Files.createSymbolicLink(link.toPath(), storage.toPath());
+        assertFalse(FileRules.isForIncomingCopy(incoming, "/_capacitor_file_" + link.getPath() + "/DCIM/photo.jpg"));
+    }
+
+    // Copies with an end
+
+    private static final long NO_DEADLINE = Long.MAX_VALUE / 2;
+
+    /** A source like /dev/zero: it gives bytes for as long as anyone reads. */
+    private static InputStream endless() {
+        return new InputStream() {
+            @Override
+            public int read() {
+                return 0;
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) {
+                return length;
+            }
+        };
+    }
+
+    @Test
+    public void aBoundedCopyCopiesAFileThatFits() throws IOException {
+        byte[] data = new byte[200_000];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) (i * 31);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        assertEquals(data.length, FileRules.copyBounded(new ByteArrayInputStream(data), out, data.length, System.nanoTime() + NO_DEADLINE));
+        assertArrayEquals(data, out.toByteArray());
+    }
+
+    @Test
+    public void aBoundedCopyStopsAtAFileLargerThanTheLimit() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            FileRules.copyBounded(new ByteArrayInputStream(new byte[200_001]), out, 200_000, System.nanoTime() + NO_DEADLINE);
+            fail("A file over the limit was copied");
+        } catch (FileRules.TooLarge expected) {
+            assertTrue(out.size() <= 200_000);
+        }
+    }
+
+    @Test
+    public void aBoundedCopyOfASourceWithoutEndEnds() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            FileRules.copyBounded(endless(), out, 1_000_000, System.nanoTime() + NO_DEADLINE);
+            fail("The copy of an endless source came to an end by itself");
+        } catch (FileRules.TooLarge expected) {
+            assertTrue(out.size() <= 1_000_000);
+        }
+    }
+
+    @Test
+    public void aBoundedCopyGivesUpOnceNobodyWaitsForIt() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            // The deadline passed while the copy waited for its turn.
+            FileRules.copyBounded(new ByteArrayInputStream(new byte[10]), out, 1_000_000, System.nanoTime() - 1);
+            fail("A copy nobody waits for was made");
+        } catch (FileRules.TookTooLong expected) {
+            assertEquals(0, out.size());
+        }
+    }
+
+    @Test
+    public void theLimitForIncomingFilesIsTwoGigabytes() {
+        assertEquals(2L * 1024 * 1024 * 1024, FileRules.MAX_INCOMING_BYTES);
     }
 }

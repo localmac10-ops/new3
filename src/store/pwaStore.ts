@@ -27,16 +27,16 @@ export function pwaLabel(s: PwaState): string {
   return s.shell === 'ready' ? 'Offline Ready' : s.shell === 'syncing' ? 'Syncing' : 'Online only';
 }
 
-/** Asks the service worker to cache every build file, then reports the result. */
+/** Asks the service worker to store the newest release, then reports whether a whole release is on the device. */
 async function warm(reg: ServiceWorkerRegistration): Promise<void> {
-  const ok = await new Promise<boolean>((resolve) => {
+  const stored = await new Promise<boolean>((resolve) => {
     const ch = new MessageChannel();
-    ch.port1.onmessage = (e) => resolve(Boolean(e.data?.ok));
+    // Offline, or after an update that was cut short, the release stored before still starts: that counts as ready.
+    ch.port1.onmessage = (e) => resolve(Boolean(e.data?.stored ?? e.data?.ok));
     if (reg.active) reg.active.postMessage('warm-shell', [ch.port2]);
     else resolve(false);
   });
-  // Offline start: warming fails, but a controlled page proves the shell is cached.
-  if (ok || (!navigator.onLine && navigator.serviceWorker.controller)) pwaStore.set({ shell: 'ready' });
+  if (stored) pwaStore.set({ shell: 'ready' });
 }
 
 export async function installApp(): Promise<void> {

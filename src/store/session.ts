@@ -6,7 +6,7 @@ import {
 import { hasNumbers } from '../core/stampLayout';
 import { liveMarks, livePages, untouched } from '../core/docContent';
 import { setTool, toast, uiStore } from './uiStore';
-import { deleteBlob, deleteDraft, getBytes, listDrafts, pruneStorage, saveSession, type SavedSession } from '../core/storage';
+import { deleteBlob, deleteDraft, getBytes, listDrafts, NotStoredError, pruneStorage, saveSession, type SavedSession } from '../core/storage';
 import { importPdf, PasswordCancelled, releaseUnusedDocs, type AskPassword, type LoadedSource } from '../core/pdfLoader';
 import { cancelJob, isAbort, runJob, type JobContext } from '../workers/jobQueue';
 import type { ExportOptions } from '../core/pdfExporter';
@@ -57,9 +57,10 @@ const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name
 const isImage = (f: File) => f.type.startsWith('image/');
 export const baseName = (name: string) => name.replace(/\.pdf$/i, '') || 'document';
 
-async function tidy(): Promise<void> {
+/** `asked`: the user wants storage freed, which counts where the browser cannot tell whether another tab is open. */
+async function tidy(asked = false): Promise<void> {
   await releaseUnusedDocs();
-  await pruneStorage(referencedBlobKeys());
+  await pruneStorage(referencedBlobKeys(), asked);
 }
 
 async function loadFile(file: File, job: JobContext): Promise<LoadedSource> {
@@ -139,7 +140,7 @@ export async function clearOldCopies(): Promise<void> {
   const { id, content } = docStore.get();
   if (content) forgetHistory();
   for (const d of await listDrafts()) if (d.id !== id) await deleteDraft(d.id);
-  await tidy();
+  await tidy(true);
 }
 
 /* ---------- Rebuilding ---------- */
@@ -378,6 +379,8 @@ export async function shareBlob(blob: Blob, name: string): Promise<boolean> {
 
 let timer: ReturnType<typeof setTimeout> | undefined;
 let lastSaved: { content: DocContent; dirty: boolean } | null = null;
+/** The document that the user was told cannot be kept. Once is enough. */
+let notKept = '';
 
 function snapshot(content: DocContent, open: boolean): SavedSession {
   const { id, name, dirty } = docStore.get();
@@ -396,11 +399,13 @@ async function keepAsDraft(): Promise<void> {
 
 export function startAutosave(): () => void {
   const save = () => {
-    const { content, dirty } = docStore.get();
+    const { id, content, dirty } = docStore.get();
     if (!content || (content === lastSaved?.content && dirty === lastSaved.dirty)) return;
     lastSaved = { content, dirty };
-    saveSession(snapshot(content, true)).catch(() => {
-      toast('Edits could not be saved for recovery. Device storage may be full.', 'error');
+    saveSession(snapshot(content, true)).catch((err: unknown) => {
+      if (!(err instanceof NotStoredError)) return toast('Edits could not be saved for recovery. Device storage may be full.', 'error');
+      if (notKept !== id) toast(err.message, 'error');
+      notKept = id;
     });
   };
   const schedule = () => {

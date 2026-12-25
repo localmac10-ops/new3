@@ -22,6 +22,28 @@ export function isOnScreen(el: HTMLElement): boolean {
   return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
 }
 
+/**
+ * The page that fills most of what can be seen of the scroller: its box without the `covered` pixels
+ * at the lower end, where the phone's tool sheet lies. -1 when nothing can be seen.
+ */
+export function mostVisiblePage(scroller: HTMLElement, covered = 0): number {
+  const box = scroller.getBoundingClientRect();
+  const bottom = box.bottom - covered;
+  let best = -1;
+  let most = 0;
+  for (const node of scroller.querySelectorAll<HTMLElement>('[data-page-index]')) {
+    const r = node.getBoundingClientRect();
+    if (r.top >= bottom) break;
+    const seen = Math.min(r.bottom, bottom) - Math.max(r.top, box.top);
+    // Of two pages that show equally much, the earlier one counts.
+    if (seen > most + 0.5) {
+      most = seen;
+      best = Number(node.dataset.pageIndex);
+    }
+  }
+  return best;
+}
+
 /** Colours under a box of a drawn page. `box` is in display points. */
 export function samplePage(pageId: string, box: PdfRect, pageWidth: number): { img: ImageData; box: PdfRect } | null {
   const canvas = pagePool.get(pageId)?.canvas;

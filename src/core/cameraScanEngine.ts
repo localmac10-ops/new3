@@ -2,23 +2,26 @@ import { PDFDocument } from 'pdf-lib';
 import type { Rotation, ScanFilter } from '../types/pdf';
 import { clampCanvasSize, getProfile } from './deviceTier';
 import { disposeCanvas } from './canvasPool';
-import { jpegOrientation, type CropBox } from './imageOps';
+import { isFullQuad, quadRect, quadSize, turnQuad, type Quad } from './docDetect';
+import { jpegOrientation } from './imageOps';
 import { isNative } from './native';
 import { canvasToBlob } from './pdfLoader';
 import { savePdf } from './pdfOps';
-import { encodeResult, runImagePrep, takePixels } from '../workers/imagePrep';
+import { encodeResult, runImagePrep, runPageFind, takePixels } from '../workers/imagePrep';
 import { WorkerCrashed, type JobContext } from '../workers/jobQueue';
 
 export type PaperSize = 'a4' | 'letter' | 'fit';
 export const PAPER: Record<'a4' | 'letter', [number, number]> = { a4: [595.28, 841.89], letter: [612, 792] };
 const MARGIN = 18;
 const MAX_SCAN_PIXELS = 6_000_000;
+/** Long side of the small copy in which the page is looked for. Enough to place a corner within a pixel or two of the full photo's hundredth. */
+const DETECT_SIDE = 320;
 
 export interface ScanEdit {
   filter: ScanFilter;
   turn: Rotation;
-  /** Cut from the turned image. */
-  crop: CropBox;
+  /** The four corners of the page in the turned image. What lies between them is pulled straight. */
+  quad: Quad;
 }
 
 export interface ScanPage {
@@ -26,7 +29,7 @@ export interface ScanPage {
   /** Untouched capture (JPEG), so every edit can be changed later. */
   original: Blob;
   edit: ScanEdit;
-  /** Cropped, turned and filtered result shown and exported. */
+  /** Turned, straightened and filtered result shown and exported. */
   result: Blob;
   url: string;
 }
@@ -82,7 +85,56 @@ export async function normalizePhoto(file: Blob): Promise<Blob> {
   return encodeAndFree(canvas, 0.92);
 }
 
-/** Turns, crops and filters a capture, always starting from the untouched original. If the filter crashes, it runs once more at half the pixels. */
+/** The picture at the size the page finder works on. */
+function shrunk(source: CanvasImageSource, w: number, h: number): ImageData {
+  const k = Math.min(1, DETECT_SIDE / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * k));
+  canvas.height = Math.max(1, Math.round(h * k));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (ctx) {
+    // Averaging on the way down keeps print and wood grain from turning into speckle.
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  }
+  return takePixels(canvas);
+}
+
+/**
+ * The sheet the camera sees right now, for the outline drawn over the picture. The shot itself is searched again
+ * at capture, so a miss here costs nothing: null also stands for "could not look".
+ */
+export async function findPageLive(video: HTMLVideoElement): Promise<Quad | null> {
+  if (!video.videoWidth) return null;
+  try {
+    return await runPageFind(shrunk(video, video.videoWidth, video.videoHeight));
+  } catch (err) {
+    console.warn(err);
+    return null;
+  }
+}
+
+/**
+ * Looks for the sheet of paper in a capture and gives its corners in the image turned by `turn`.
+ * Null when no sheet stands out clearly: the whole photo is then the page.
+ */
+export async function detectPage(original: Blob, turn: Rotation = 0): Promise<Quad | null> {
+  const bmp = await createImageBitmap(original);
+  const small = shrunk(bmp, bmp.width, bmp.height);
+  bmp.close();
+  let quad: Quad | null = null;
+  try {
+    quad = await runPageFind(small);
+  } catch (err) {
+    // Looking for the page is a convenience. If the worker dies over it, the photo is kept whole.
+    if (!(err instanceof WorkerCrashed)) throw err;
+    console.warn(err);
+  }
+  for (let done = 0; quad && done < turn; done += 90) quad = turnQuad(quad);
+  return quad;
+}
+
+/** Turns, straightens and filters a capture, always starting from the untouched original. If the image worker crashes, it runs once more at half the pixels. */
 export async function renderScan(original: Blob, edit: ScanEdit): Promise<Blob> {
   const maxPixels = Math.min(getProfile().maxCanvasPixels, MAX_SCAN_PIXELS);
   try {
@@ -93,25 +145,31 @@ export async function renderScan(original: Blob, edit: ScanEdit): Promise<Blob> 
   }
 }
 
-async function drawScan(original: Blob, { filter, turn, crop }: ScanEdit, maxPixels: number): Promise<Blob> {
-  const uncut = turn === 0 && crop.w === 1 && crop.h === 1;
-  if (filter === 'original' && uncut) return original;
+async function drawScan(original: Blob, { filter, turn, quad }: ScanEdit, maxPixels: number): Promise<Blob> {
+  if (filter === 'original' && turn === 0 && isFullQuad(quad)) return original;
   const bmp = await createImageBitmap(original);
   const [fullW, fullH] = turn % 180 === 0 ? [bmp.width, bmp.height] : [bmp.height, bmp.width];
-  const size = clampCanvasSize(fullW * crop.w, fullH * crop.h, maxPixels);
+  // A cut along the image's own sides is drawn in one step. A slanted one needs the whole turned image, which the worker then pulls straight.
+  const box = quadRect(quad);
+  const cut = box ?? { x: 0, y: 0, w: 1, h: 1 };
+  const size = clampCanvasSize(fullW * cut.w, fullH * cut.h, maxPixels);
   const canvas = document.createElement('canvas');
   canvas.width = size.w;
   canvas.height = size.h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.scale(size.w / (fullW * crop.w), size.h / (fullH * crop.h));
-    ctx.translate(fullW / 2 - crop.x * fullW, fullH / 2 - crop.y * fullH);
+    ctx.scale(size.w / (fullW * cut.w), size.h / (fullH * cut.h));
+    ctx.translate(fullW / 2 - cut.x * fullW, fullH / 2 - cut.y * fullH);
     ctx.rotate((turn * Math.PI) / 180);
     ctx.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
   }
   bmp.close();
-  if (filter === 'original') return encodeAndFree(canvas, 0.92);
-  return encodeResult(await runImagePrep(takePixels(canvas), { op: 'SCAN_FILTER', filter }), 'image/jpeg', 0.85);
+  if (box && filter === 'original') return encodeAndFree(canvas, 0.92);
+  if (box) return encodeResult(await runImagePrep(takePixels(canvas), { op: 'SCAN_FILTER', filter }), 'image/jpeg', 0.85);
+  const flat = quadSize(quad, size.w, size.h);
+  const out = clampCanvasSize(flat.w, flat.h, maxPixels);
+  const done = await runImagePrep(takePixels(canvas), { op: 'SCAN_WARP', filter, quad, outWidth: out.w, outHeight: out.h });
+  return encodeResult(done, 'image/jpeg', filter === 'original' ? 0.92 : 0.85);
 }
 
 /** One image per page. A4 and Letter turn sideways for wide images. */

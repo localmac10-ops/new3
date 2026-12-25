@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Crop, ImagePlus, Trash2, X } from 'lucide-react';
-import { captureFrame, closeCamera, normalizePhoto, openCamera, renderScan, type PaperSize, type ScanEdit, type ScanPage } from '../../core/cameraScanEngine';
+import { Camera, Check, Crop, ImagePlus } from 'lucide-react';
+import { closeCamera, detectPage, normalizePhoto, openCamera, renderScan, type PaperSize, type ScanEdit, type ScanPage } from '../../core/cameraScanEngine';
 import type { ScanFilter } from '../../types/pdf';
 import { cameraAllowed, clearCaptures, isNative } from '../../core/native';
-import { FULL_CROP } from '../../core/imageOps';
+import { FULL_QUAD } from '../../core/docDetect';
 import { newId, useDoc } from '../../store/documentStore';
 import { attempt, openImagesAsPdf } from '../../store/session';
 import { setTool, toast, uiStore } from '../../store/uiStore';
 import { runJob } from '../../workers/jobQueue';
-import { Button, cx, Hint, IconButton, Modal, Segmented, useBackToClose } from '../ui';
+import { Button, Hint, Modal, Segmented } from '../ui';
+import { ScanCamera } from './ScanCamera';
 import { ScanEditor } from './ScanEditor';
+import { ScanPageGrid } from './ScanPageGrid';
+import { ScanPageView } from './ScanPageView';
 
 const FILTERS: { value: ScanFilter; label: string }[] = [
   { value: 'original', label: 'Original' }, { value: 'magic', label: 'Magic colour' }, { value: 'bw', label: 'B&W' },
@@ -23,6 +26,8 @@ export default function CameraScannerModal() {
   const [filter, setFilter] = useState<ScanFilter>('magic');
   const [paper, setPaper] = useState<PaperSize>('a4');
   const [stream, setStream] = useState<MediaStream | null>(null);
+  /** The page shown large, by id: the page itself is replaced whenever it is edited or filtered. */
+  const [viewing, setViewing] = useState<string | null>(null);
   const [editing, setEditing] = useState<ScanPage | null>(null);
   const [leaving, setLeaving] = useState(false);
   const native = useRef<HTMLInputElement>(null);
@@ -32,7 +37,8 @@ export default function CameraScannerModal() {
   useEffect(() => () => all.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
 
   const add = async (original: Blob) => {
-    const edit = { filter, turn: 0, crop: FULL_CROP } as const;
+    // A sheet of paper found in the photo is cut out and pulled straight. Without one the whole photo is the page.
+    const edit: ScanEdit = { filter, turn: 0, quad: (await detectPage(original)) ?? FULL_QUAD };
     const result = await renderScan(original, edit);
     setPages((p) => [...p, { id: newId(), original, edit, result, url: URL.createObjectURL(result) }]);
   };
@@ -73,6 +79,18 @@ export default function CameraScannerModal() {
     setPages((all) => all.map((p) => (p.id === page.id ? done : p)));
     setEditing(null);
   });
+  const remove = (page: ScanPage) => {
+    URL.revokeObjectURL(page.url);
+    setPages((all) => all.filter((p) => p.id !== page.id));
+  };
+  const move = (page: ScanPage, by: -1 | 1) => setPages((all) => {
+    const from = all.findIndex((p) => p.id === page.id);
+    const to = from + by;
+    if (from < 0 || to < 0 || to >= all.length) return all;
+    const next = [...all];
+    [next[from], next[to]] = [next[to], next[from]];
+    return next;
+  });
   const build = async (mode: 'open' | 'append') => {
     const name = `Scan ${new Date().toLocaleDateString('en-CA')}`;
     if (!(await openImagesAsPdf(pages.map((p) => p.result), paper, name, mode))) return;
@@ -81,46 +99,42 @@ export default function CameraScannerModal() {
     setTool('select');
   };
 
-  if (editing) return <Modal title="Turn and crop" onClose={() => setEditing(null)}><ScanEditor page={editing} onDone={(edit) => void applyEdit(editing, edit)} /></Modal>;
   return (
-    <Modal title="Scan to PDF" onClose={() => (pages.length ? setLeaving(true) : close())}>
-      <div className="grid grid-cols-2 gap-2">
-        <Button tone="primary" icon={Camera} onClick={() => void openCamera().then(setStream, (e: Error) => {
-          toast(e.message, 'error');
-        })}>Live camera</Button>
-        <Button icon={Camera} onClick={() => native.current?.click()}>Take photo</Button>
-        <Button icon={ImagePlus} className="col-span-2" onClick={() => gallery.current?.click()}>Choose images</Button>
-      </div>
-      <input ref={native} type="file" accept="image/*" capture="environment" hidden aria-label="Take a photo" onChange={(e) => addFiles(e.target)} />
-      <input ref={gallery} type="file" accept="image/*" multiple hidden aria-label="Choose images" onChange={(e) => addFiles(e.target)} />
-      <Segmented label="Filter" value={filter} onChange={refilter} options={FILTERS} />
-      {pages.length > 0 ? (
+    <>
+      {/* The camera takes the whole screen, so nothing is kept behind it to tab into or to decode. */}
+      {!stream && <Modal title="Scan to PDF" onClose={() => (pages.length ? setLeaving(true) : close())} footer={pages.length > 0 ? (
         <>
-          <ul className="grid grid-cols-3 gap-2" data-testid="scan-pages">
-            {pages.map((p, i) => (
-              <li key={p.id} className="relative">
-                <button type="button" aria-label={`Turn or crop scan ${i + 1}`} className="block w-full" onClick={() => setEditing(p)}>
-                  <img src={p.url} alt="" className="aspect-[3/4] w-full rounded-lg bg-paper object-contain" />
-                  <span aria-hidden className="absolute bottom-1.5 left-1.5 rounded-full bg-black/70 p-1.5 text-white"><Crop size={13} /></span>
-                </button>
-                <button type="button" aria-label={`Remove scan ${i + 1}`} className="absolute right-0 top-0 p-2" onClick={() => {
-                  URL.revokeObjectURL(p.url);
-                  setPages(pages.filter((x) => x.id !== p.id));
-                }}><span className="block rounded-full bg-black/70 p-1.5 text-white"><Trash2 size={13} aria-hidden /></span></button>
-              </li>
-            ))}
-          </ul>
-          <Segmented<PaperSize> label="Paper" value={paper} onChange={setPaper} options={[{ value: 'a4', label: 'A4' }, { value: 'letter', label: 'Letter' }, { value: 'fit', label: 'Fit image' }]} />
-          <div className="flex gap-2">
-            {hasDoc && <Button className="flex-1" onClick={() => void build('append')}>Add to document</Button>}
-            <Button tone="primary" icon={Check} className="flex-1" onClick={() => void build('open')}>{hasDoc ? 'New PDF' : 'Create PDF'}</Button>
-          </div>
+          {hasDoc && <Button className="flex-1" onClick={() => void build('append')}>Add to document</Button>}
+          <Button tone="primary" icon={Check} className="flex-1" onClick={() => void build('open')}>{hasDoc ? 'New PDF' : 'Create PDF'}</Button>
         </>
-      ) : <Hint>Photos are cleaned up and turned into a PDF on this device.</Hint>}
-      {stream && <LiveCamera stream={stream} count={pages.length} onShot={add} onClose={() => {
+      ) : undefined}>
+        <div className="grid grid-cols-2 gap-2">
+          <Button tone="primary" icon={Camera} onClick={() => void openCamera().then(setStream, (e: Error) => {
+            toast(e.message, 'error');
+          })}>Live camera</Button>
+          <Button icon={Camera} onClick={() => native.current?.click()}>Take photo</Button>
+          <Button icon={ImagePlus} className="col-span-2" onClick={() => gallery.current?.click()}>Choose images</Button>
+        </div>
+        <input ref={native} type="file" accept="image/*" capture="environment" hidden aria-label="Take a photo" onChange={(e) => addFiles(e.target)} />
+        <input ref={gallery} type="file" accept="image/*" multiple hidden aria-label="Choose images" onChange={(e) => addFiles(e.target)} />
+        <Segmented label="Filter" value={filter} onChange={refilter} options={FILTERS} />
+        {pages.length > 0 ? (
+          <>
+            <ScanPageGrid pages={pages} onOpen={(p) => setViewing(p.id)} onRemove={remove} onMove={move} />
+            <Segmented<PaperSize> label="Paper" value={paper} onChange={setPaper} options={[{ value: 'a4', label: 'A4' }, { value: 'letter', label: 'Letter' }, { value: 'fit', label: 'Fit image' }]} />
+          </>
+        ) : <Hint>Photos are cleaned up and turned into a PDF on this device.</Hint>}
+      </Modal>}
+      {/* Each layer below lies on top of the ones before it, and Back closes them in that order. */}
+      {stream && <ScanCamera stream={stream} pages={pages} onShot={add} onRemove={remove} onClose={() => {
         closeCamera(stream);
         setStream(null);
       }} />}
+      {viewing && !stream && (
+        <ScanPageView pages={pages} id={viewing} onShow={setViewing} onRemove={remove} onClose={() => setViewing(null)}
+          next={{ label: 'Turn and crop', icon: Crop, run: setEditing }} />
+      )}
+      {editing && <Modal title="Turn and crop" onClose={() => setEditing(null)}><ScanEditor page={editing} onDone={(edit) => void applyEdit(editing, edit)} /></Modal>}
       {leaving && (
         <Modal title="Discard these scans?" onClose={() => setLeaving(false)} footer={
           <>
@@ -131,38 +145,7 @@ export default function CameraScannerModal() {
           <p className="text-sm leading-relaxed text-fog-300">{pages.length} page{pages.length === 1 ? ' has' : 's have'} not been turned into a PDF yet.</p>
         </Modal>
       )}
-    </Modal>
-  );
-}
-
-function LiveCamera({ stream, count, onShot, onClose }: { stream: MediaStream; count: number; onShot(b: Blob): Promise<void>; onClose(): void }) {
-  const video = useRef<HTMLVideoElement>(null);
-  const [busy, setBusy] = useState(false);
-  useBackToClose(true, onClose);
-  useEffect(() => {
-    const v = video.current;
-    if (v) {
-      v.srcObject = stream;
-      void v.play().catch(() => undefined);
-    }
-    return () => closeCamera(stream);
-  }, [stream]);
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black" role="dialog" aria-label="Camera">
-      <video ref={video} playsInline muted className="min-h-0 flex-1 object-contain" />
-      <div className="flex items-center justify-between px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-4">
-        <span className="w-20 text-sm tabular-nums text-fog-300">{count} page{count === 1 ? '' : 's'}</span>
-        <button type="button" aria-label="Capture page" disabled={busy}
-          className={cx('size-18 rounded-full border-4 border-white bg-red-line ring-4 ring-black/40 transition-transform active:scale-90', busy && 'opacity-50')}
-          onClick={() => {
-            if (!video.current) return;
-            setBusy(true);
-            const shot = captureFrame(video.current);
-            void attempt(async () => onShot(await shot)).finally(() => setBusy(false));
-          }} />
-        <span className="flex w-20 justify-end"><IconButton icon={X} label="Close camera" className="text-white" onClick={onClose} /></span>
-      </div>
-    </div>
+    </>
   );
 }
 

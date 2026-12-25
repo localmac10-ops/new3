@@ -2,6 +2,8 @@ package app.redline.pdfstudio;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
@@ -26,6 +28,32 @@ final class FileRules {
 
     /** How long an export stays in the cache, so that an app it was shared with can read it at its own pace. */
     static final long EXPORT_KEPT_MS = 60 * 60 * 1000;
+
+    /**
+     * The largest file that is copied into the cache for the page. The page holds a document in memory as a
+     * whole, which a phone does not let it do with more than this. It also puts an end to a source that never ends.
+     */
+    static final long MAX_INCOMING_BYTES = 2L * 1024 * 1024 * 1024;
+
+    /** The two routes by which Capacitor serves files that are not part of the app to the page. */
+    static final String FILE_ROUTE = "/_capacitor_file_";
+    static final String CONTENT_ROUTE = "/_capacitor_content_";
+
+    /** A file that holds more bytes than the copy was allowed to take. */
+    static final class TooLarge extends IOException {
+
+        TooLarge() {
+            super("The file is larger than the limit");
+        }
+    }
+
+    /** A copy that was not finished by the time it had to be. */
+    static final class TookTooLong extends IOException {
+
+        TookTooLong() {
+            super("The copy took too long");
+        }
+    }
 
     // An extension longer than this is more likely a sentence with a dot in it than a file type.
     private static final int MAX_EXTENSION_CHARS = 10;
@@ -162,6 +190,65 @@ final class FileRules {
         String path = candidate.getCanonicalPath();
         String prefix = root.endsWith(File.separator) ? root : root + File.separator;
         return path.length() > prefix.length() && path.startsWith(prefix);
+    }
+
+    /**
+     * True when the page asks, by the path of a URL, for a file that is not part of the app itself. Capacitor
+     * would serve any file on the phone's storage this way, and any content another app offers.
+     *
+     * @param urlPath the path of the URL, decoded
+     */
+    static boolean isFileRequest(String urlPath) {
+        return urlPath != null && (urlPath.startsWith(FILE_ROUTE) || urlPath.startsWith(CONTENT_ROUTE));
+    }
+
+    /**
+     * True when such a request is for one of the copies that were made for the page: a file in the incoming
+     * folder of the cache. Nothing else is the page's to read, whatever the app itself has been allowed to.
+     *
+     * @param urlPath the path of the URL, decoded, as {@link #isFileRequest} takes it
+     */
+    static boolean isForIncomingCopy(File incoming, String urlPath) {
+        if (urlPath == null || !urlPath.startsWith(FILE_ROUTE)) {
+            return false;
+        }
+        String path = urlPath.substring(FILE_ROUTE.length());
+        // A path with a NUL in it is cut short by some layers and not by others, so it names two files at once.
+        if (path.isEmpty() || path.indexOf('\0') >= 0) {
+            return false;
+        }
+        try {
+            return isInside(incoming, new File(path));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Copies a file a piece at a time, and stops when it turns out larger than allowed or takes too long, so
+     * that neither a huge file nor one without an end can fill the phone or keep the copying thread for good.
+     *
+     * @param limit the most bytes the source may hold
+     * @param deadline the moment on {@link System#nanoTime} by which the copy must be done
+     * @return how many bytes were copied
+     * @throws TooLarge when the source holds more than the limit
+     * @throws TookTooLong when the deadline passed before the end of the source
+     */
+    static long copyBounded(InputStream in, OutputStream out, long limit, long deadline) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long copied = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            copied += read;
+            if (copied > limit) {
+                throw new TooLarge();
+            }
+            if (System.nanoTime() - deadline > 0) {
+                throw new TookTooLong();
+            }
+            out.write(buffer, 0, read);
+        }
+        return copied;
     }
 
     /**

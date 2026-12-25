@@ -30,6 +30,18 @@ interface AppState {
   layers: number[];
   /** How often the page asked to delete the camera app's photos. */
   capturesCleared: number;
+  /** Calls about the PDFs on the phone, in order: filesAccess, askFilesAccess, listPdfs, openPdf:<id>. */
+  device: string[];
+}
+
+/** A PDF "stored on the phone". Without bytes it can be listed but not read. */
+interface PhonePdf {
+  id: string;
+  name: string;
+  folder: string;
+  size: number;
+  modified: number;
+  base64?: string;
 }
 
 interface IncomingFile {
@@ -50,6 +62,22 @@ interface AppSetup {
   camera?: boolean;
   /** Files another app handed over before the page started. */
   incoming?: IncomingFile[];
+  /** True: Android already lets the app read the phone's files. Default: not allowed, and nobody was asked. */
+  filesAllowed?: boolean;
+  /** What the user answers on Android's file access screen. Default: allows it. */
+  allowFiles?: boolean;
+  /** The PDFs on the phone, newest first. */
+  pdfs?: PhonePdf[];
+  /** True: the phone holds more PDFs than the list carries. */
+  morePdfs?: boolean;
+  /** `listPdfs` takes this long. */
+  listDelayMs?: number;
+  /** `listPdfs` rejects with this sentence, until `phone({ listFails: null })`. */
+  listFails?: string;
+  /** `openPdf` takes this long, like the copy of a large file. */
+  openDelayMs?: number;
+  /** `openPdf` rejects with this sentence. */
+  openFails?: string;
 }
 
 interface FakeApp {
@@ -57,13 +85,15 @@ interface FakeApp {
   deliver(file: IncomingFile): void;
   /** The hardware Back button. False when the page holds nothing open, so the system would leave the app. */
   back(): boolean;
+  /** What the user does in Android's settings, or what lands in the phone's storage, while the app is in the background. */
+  phone(change: { filesAllowed?: boolean; pdfs?: PhonePdf[]; listFails?: string | null }): void;
 }
 
 const incoming = (file: Upload): IncomingFile => ({ name: file.name, mime: file.mimeType, base64: file.buffer.toString('base64') });
 
 async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
   await page.addInitScript((o: AppSetup) => {
-    const state: AppState = { calls: [], saved: [], shared: [], discarded: [], released: [], bars: [], layers: [], capturesCleared: 0 };
+    const state: AppState = { calls: [], saved: [], shared: [], discarded: [], released: [], bars: [], layers: [], capturesCleared: 0, device: [] };
     const outgoing = new Map<string, HandedOver>();
     const urls = new Map<string, string>();
     let waiting: { name: string; mime: string; path: string; size: number }[] = [];
@@ -118,11 +148,42 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         return {};
       },
     };
-    // Calls that are not about a file stay out of `calls`, which the save and share tests compare in full.
-    const shell: Record<string, (p: { count: number }) => unknown> = {
+    let filesAllowed = o.filesAllowed === true;
+    let pdfs = o.pdfs ?? [];
+    let listFails = o.listFails ?? null;
+    const later = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+    // Calls that are not about an outgoing or incoming file stay out of `calls`, which the save and share tests compare in full.
+    const shell: Record<string, (p: { count: number; id: string }) => unknown> = {
       backLayers: ({ count }) => void state.layers.push(count),
       clearCaptures: () => void state.capturesCleared++,
       cameraAllowed: () => ({ allowed: o.camera !== false }),
+      filesAccess: () => {
+        state.device.push('filesAccess');
+        return { granted: filesAllowed };
+      },
+      askFilesAccess: () => {
+        state.device.push('askFilesAccess');
+        filesAllowed = o.allowFiles !== false;
+        return { granted: filesAllowed };
+      },
+      listPdfs: async () => {
+        state.device.push('listPdfs');
+        await later(o.listDelayMs);
+        if (!filesAllowed) throw new Error('Redline may not read the files on this phone. Allow it first.');
+        if (listFails) throw new Error(listFails);
+        return { files: pdfs.map(({ base64: _, ...listed }) => listed), more: o.morePdfs === true };
+      },
+      openPdf: async ({ id }) => {
+        state.device.push(`openPdf:${id}`);
+        await later(o.openDelayMs);
+        if (o.openFails) throw new Error(o.openFails);
+        const file = pdfs.find((f) => f.id === id);
+        if (!file?.base64) throw new Error('That file is no longer on this phone.');
+        // Like a file another app sent: copied, queued, announced.
+        queue({ name: file.name, mime: 'application/pdf', base64: file.base64 });
+        window.dispatchEvent(new Event('redlineIncoming'));
+        return {};
+      },
     };
     const fake: FakeApp = {
       state,
@@ -136,6 +197,11 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         window.dispatchEvent(new Event('redlineBack'));
         return true;
       },
+      phone(change) {
+        if (change.filesAllowed !== undefined) filesAllowed = change.filesAllowed;
+        if (change.pdfs) pdfs = change.pdfs;
+        if (change.listFails !== undefined) listFails = change.listFails;
+      },
     };
     Object.assign(window, {
       __app: fake,
@@ -144,7 +210,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         convertFileSrc: (path: string) => urls.get(path) ?? `/_capacitor_file_${path}`,
         nativePromise: async (name: string, method: string, options: never) => {
           if (name === 'SystemBars' && method === 'setStyle') return void state.bars.push((options as { style: string }).style);
-          if (name === 'RedlineFiles' && shell[method]) return shell[method](options) ?? {};
+          if (name === 'RedlineFiles' && shell[method]) return (await shell[method](options)) ?? {};
           if (name !== 'RedlineFiles' || !plugin[method]) throw new Error(`no such call: ${name}.${method}`);
           state.calls.push(method);
           return plugin[method](options);
@@ -469,4 +535,261 @@ test('the status bar icons follow the theme', async ({ page }) => {
   await expect.poll(async () => (await appState(page)).bars.at(-1)).toBe('LIGHT');
   await page.getByRole('radio', { name: 'Dark' }).click();
   await expect.poll(async () => (await appState(page)).bars.at(-1)).toBe('DARK');
+});
+
+/*
+ * The PDFs on this phone: a list on the start screen of the Android app, behind Android's file access.
+ */
+
+const DAY_MS = 86_400_000;
+const phonePdfs = (page: Page) => page.getByRole('region', { name: 'PDFs on this phone' });
+const showButton = (page: Page) => page.getByRole('button', { name: 'Show the PDFs on this phone' });
+const fileRows = (page: Page) => phonePdfs(page).getByRole('listitem');
+const deviceCalls = async (page: Page) => (await appState(page)).device;
+const onPhone = (file: Upload, folder: string, daysOld: number): PhonePdf => ({
+  id: `ms-${file.name}`, name: file.name, folder, size: file.buffer.length, modified: Date.now() - daysOld * DAY_MS, base64: file.buffer.toString('base64'),
+});
+/** Entries that can be listed and filtered, not opened. */
+const listed = (count: number): PhonePdf[] => Array.from({ length: count }, (_, i) => ({
+  id: `ms-${i}`, name: i % 5 === 4 ? `Statement ${i + 1}.pdf` : `Paper ${i + 1}.pdf`, folder: i % 2 ? 'Documents/Bank' : 'Download', size: 1000 * (i + 1), modified: Date.now() - (i + 2) * DAY_MS,
+}));
+/** The app comes back to the front: Android shows the page again. */
+const comeBack = (page: Page) => page.evaluate(() => void document.dispatchEvent(new Event('visibilitychange')));
+const phone = (page: Page, change: Parameters<FakeApp['phone']>[0]) => page.evaluate((c) => (window as unknown as { __app: FakeApp }).__app.phone(c), change);
+
+test('a plain browser has no list of PDFs and asks no app shell for one', async ({ page }) => {
+  await openApp(page);
+  await expect(page.getByRole('button', { name: 'Open PDF' })).toBeVisible();
+  await expect(phonePdfs(page)).toHaveCount(0);
+  await expect(showButton(page)).toHaveCount(0);
+});
+
+test('nothing is asked at start; the button asks Android, and the list appears newest first', async ({ page }) => {
+  const files = [
+    onPhone(await numbered('bill.pdf', ['B1']), 'Download', 0),
+    onPhone(await numbered('Statement of account 01-10-2026 to 31-12-2026 savings.pdf', ['S1']), 'Documents/Bank/Statements/2026', 1),
+    onPhone(await numbered('old-ticket.pdf', ['T1']), '', 40),
+  ];
+  await installApp(page, { pdfs: files });
+  await openApp(page);
+  const card = phonePdfs(page);
+  await expect(card).toContainText('Redline only reads the files, and nothing leaves the phone.');
+  await expect(showButton(page)).toBeVisible();
+  // Looking is not asking: Android showed no screen and no file was listed.
+  expect(await deviceCalls(page)).toEqual(['filesAccess']);
+  await expect(fileRows(page)).toHaveCount(0);
+  expect((await showButton(page).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  await showButton(page).click();
+  await expect(fileRows(page)).toHaveCount(3);
+  await expect(showButton(page)).toHaveCount(0);
+  expect((await deviceCalls(page)).filter((c) => c !== 'filesAccess')).toEqual(['askFilesAccess', 'listPdfs']);
+  await expect(card).toContainText('3 files, newest first.');
+  const rows = fileRows(page).getByRole('button');
+  await expect(rows.nth(0)).toHaveAccessibleName(new RegExp(`^Open bill\\.pdf, Download, ${files[0].size} B, Today$`));
+  await expect(rows.nth(1)).toHaveAccessibleName(/^Open Statement of account .* savings\.pdf, Documents\/Bank\/Statements\/2026, \d+ B, Yesterday$/);
+  await expect(rows.nth(2)).toHaveAccessibleName(/^Open old-ticket\.pdf, Phone storage, \d+ B, \w+ \d+, \d{4}$/);
+  // Three files need no filter field.
+  await expect(card.getByRole('searchbox')).toHaveCount(0);
+
+  // A long name and a deep folder stay inside their row, and every target is big enough for a thumb.
+  const width = (await card.boundingBox())!.width;
+  for (const row of await rows.all()) {
+    const box = (await row.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeLessThanOrEqual(width);
+    expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  expect((await card.getByRole('button', { name: 'Refresh the list' }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('when Android does not allow file access, the app says so and keeps the button', async ({ page }) => {
+  await installApp(page, { allowFiles: false, pdfs: listed(3) });
+  await openApp(page);
+  await showButton(page).click();
+  await expect(phonePdfs(page).getByRole('status')).toHaveText(/^Android did not allow it, so there is no list\./);
+  await expect(showButton(page)).toBeEnabled();
+  await expect(fileRows(page)).toHaveCount(0);
+  expect(await deviceCalls(page)).not.toContain('listPdfs');
+  // Nothing went wrong: no error notice.
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // A second try, after the user changed their mind in Android's settings on the way.
+  await phone(page, { filesAllowed: true });
+  await comeBack(page);
+  await expect(fileRows(page)).toHaveCount(3);
+});
+
+test('the filter narrows the list by name or folder, and Show more reveals the rest', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: listed(70) });
+  await openApp(page);
+  const card = phonePdfs(page);
+  // Granted before: the list is there without a tap, and without asking again.
+  await expect(fileRows(page)).toHaveCount(8);
+  expect(await deviceCalls(page)).toEqual(['filesAccess', 'listPdfs']);
+  await expect(card).toContainText('70 files, newest first.');
+  await expect(card).toContainText('8 of 70');
+  await card.getByRole('button', { name: 'Show more' }).click();
+  await expect(fileRows(page)).toHaveCount(58);
+  await card.getByRole('button', { name: 'Show more' }).click();
+  await expect(fileRows(page)).toHaveCount(70);
+  await expect(card.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+
+  const filter = card.getByRole('searchbox', { name: 'Filter the list by name or folder' });
+  await filter.fill('STATEMENT 4');
+  // 70 files hold "Statement 40" and "Statement 45": every fifth file is a statement.
+  await expect(fileRows(page)).toHaveCount(2);
+  await expect(fileRows(page).getByRole('button').nth(0)).toHaveAccessibleName(/^Open Statement 40\.pdf/);
+  await expect(fileRows(page).getByRole('button').nth(1)).toHaveAccessibleName(/^Open Statement 45\.pdf/);
+  await filter.fill('bank');
+  await expect(fileRows(page)).toHaveCount(35);
+  // Someone who types gets a full page of matches at once, and the rest on demand.
+  await filter.fill('p');
+  await expect(fileRows(page)).toHaveCount(50);
+  await expect(card).toContainText('50 of 70');
+  await filter.fill('no such file');
+  await expect(fileRows(page)).toHaveCount(0);
+  await expect(card.getByRole('status')).toHaveText('No PDF matches “no such file”.');
+  await filter.fill('');
+  await expect(fileRows(page)).toHaveCount(8);
+});
+
+test('a tap opens that PDF through the same door as a file from another app, once', async ({ page }) => {
+  const files = [onPhone(await numbered('first.pdf', ['F1']), 'Download', 0), onPhone(await numbered('wanted.pdf', ['W1', 'W2', 'W3']), 'Documents', 2)];
+  await installApp(page, { filesAllowed: true, pdfs: files });
+  await openApp(page);
+  const row = fileRows(page).getByRole('button', { name: /^Open wanted\.pdf/ });
+  // Two taps before the first one is answered.
+  await row.evaluate((button: HTMLElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
+  await expect(page.getByRole('banner')).toContainText('wanted');
+  await expect(page.getByLabel('Page 1 of 3')).toBeVisible();
+  const state = await appState(page);
+  expect(state.device.filter((c) => c.startsWith('openPdf'))).toEqual(['openPdf:ms-wanted.pdf']);
+  expect(state.released).toEqual(['/data/user/0/app.redline.pdfstudio/cache/incoming/1/wanted.pdf']);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // The right bytes: what gets saved is the file from the phone.
+  const { save } = await openSaveDialog(page);
+  await save.click();
+  await expect(page.getByText('Saved as wanted.pdf')).toBeVisible();
+  expect((await readPdf(bytesOf((await appState(page)).saved[0]))).pages.map((p) => p.text.trim())).toEqual(['W1', 'W2', 'W3']);
+});
+
+test('a large file shows progress on its row, and arriving after another document opened it asks what to do', async ({ page }) => {
+  const files = [onPhone(await numbered('slow.pdf', ['S1', 'S2']), 'Download', 0), onPhone(await numbered('other.pdf', ['O1']), 'Download', 1)];
+  await installApp(page, { filesAllowed: true, pdfs: files, openDelayMs: 2500 });
+  await openApp(page);
+  const row = fileRows(page).getByRole('button', { name: /^Open slow\.pdf/ });
+  await row.click();
+  await expect(row).toHaveAttribute('aria-busy', 'true');
+  await expect(row).toContainText('Opening…');
+  // While one file is on its way, no other can be started.
+  await expect(fileRows(page).getByRole('button', { name: /^Open other\.pdf/ })).toBeDisabled();
+  await expect(row).toBeDisabled();
+
+  // The user does not wait and picks a file with the system picker.
+  await page.getByTestId('file-input').setInputFiles(await numbered('picked.pdf', ['A1']));
+  await expect(page.locator('[data-page-index="0"] canvas')).toBeVisible();
+  const ask = page.getByRole('dialog', { name: 'A document is already open' });
+  await expect(ask).toContainText('Add this file');
+  await ask.getByRole('button', { name: 'Add to this one' }).click();
+  await expect(page.getByLabel('Page 1 of 3')).toBeVisible();
+  expect((await deviceCalls(page)).filter((c) => c.startsWith('openPdf'))).toEqual(['openPdf:ms-slow.pdf']);
+});
+
+test('a file that cannot be opened is reported in Android\'s own words, and the list is read again', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: listed(3), openFails: 'Paper 2.pdf was moved or deleted. Refresh the list.' });
+  await openApp(page);
+  const row = fileRows(page).getByRole('button', { name: /^Open Paper 2\.pdf/ });
+  await row.click();
+  await expect(page.getByRole('alert')).toHaveText('Paper 2.pdf was moved or deleted. Refresh the list.');
+  await expect(row).toBeEnabled();
+  await expect(row).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(page.locator('[data-page-index="0"]')).toHaveCount(0);
+  await expect.poll(async () => (await deviceCalls(page)).filter((c) => c === 'listPdfs')).toHaveLength(2);
+});
+
+test('the list says when it is empty, when it cannot be read, and follows what changes while the app is away', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: [], listFails: 'The storage of this phone is not ready. Try again in a moment.' });
+  await openApp(page);
+  const card = phonePdfs(page);
+  await expect(card.getByRole('alert')).toHaveText('The storage of this phone is not ready. Try again in a moment.');
+  await phone(page, { listFails: null });
+  await card.getByRole('button', { name: 'Try again' }).click();
+  await expect(card).toContainText('No PDFs found on this phone.');
+  await expect(card.getByRole('alert')).toHaveCount(0);
+
+  // A download finishes while the user is in another app.
+  await phone(page, { pdfs: listed(2) });
+  await comeBack(page);
+  await expect(fileRows(page)).toHaveCount(2);
+  // The refresh button does the same without leaving.
+  await phone(page, { pdfs: listed(5) });
+  await card.getByRole('button', { name: 'Refresh the list' }).click();
+  await expect(fileRows(page)).toHaveCount(5);
+
+  // Access taken away in Android's settings: the list goes, the button is back, and nothing is asked.
+  await phone(page, { filesAllowed: false });
+  await comeBack(page);
+  await expect(showButton(page)).toBeVisible();
+  await expect(fileRows(page)).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(await deviceCalls(page)).not.toContain('askFilesAccess');
+});
+
+test('a slow phone shows that it is looking, and the rest of the start screen works meanwhile', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: listed(2), listDelayMs: 1500 });
+  await openApp(page);
+  const card = phonePdfs(page);
+  await expect(card.getByRole('status')).toHaveText('Looking for PDFs on this phone…');
+  await expect(card.getByRole('button', { name: 'Refresh the list' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(fileRows(page)).toHaveCount(2);
+  await expect(card.getByRole('status')).toHaveCount(0);
+});
+
+test('500 files and more on the phone: the list says so and stays quick', async ({ page }) => {
+  await installApp(page, { filesAllowed: true, pdfs: listed(500), morePdfs: true });
+  // Four times slower than this machine, as a stand-in for a low-end phone.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await openApp(page);
+  const card = phonePdfs(page);
+  await expect(fileRows(page)).toHaveCount(8);
+  await expect(card).toContainText('500 files, newest first.');
+  await expect(card).toContainText('Only the newest 500 PDFs are listed. For an older one, use Open PDF above.');
+
+  /** From an input event to the frame after React has drawn. */
+  const timed = (act: 'more' | 'filter', text = '') => page.evaluate(async ({ act, text }) => {
+    const region = document.querySelector('section[aria-label="PDFs on this phone"]')!;
+    const started = performance.now();
+    if (act === 'more') [...region.querySelectorAll('button')].find((b) => b.textContent === 'Show more')!.click();
+    else {
+      const input = region.querySelector('input')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return Math.round(performance.now() - started);
+  }, { act, text });
+
+  const steps: number[] = [];
+  while (await card.getByRole('button', { name: 'Show more' }).count()) steps.push(await timed('more'));
+  await expect(fileRows(page)).toHaveCount(500);
+  // With all 500 rows in the page: a keystroke that matches 250 of them, one that matches 2, and back to no filter.
+  const typing = [await timed('filter', 'bank'), await timed('filter', 'statement 49'), await timed('filter', '')];
+  await expect(fileRows(page)).toHaveCount(8);
+  test.info().annotations.push({ type: 'list timing at 4x CPU slowdown', description: `show more, ms per step: ${steps.join(' ')}; filter keystrokes, ms: ${typing.join(' ')}` });
+  console.log(`[500 rows, 4x slowdown] show more: ${steps.join(' ')} ms; filter keystrokes: ${typing.join(' ')} ms`);
+  // Generous: this machine is shared. A list that needed virtualization would be far above it.
+  expect(Math.max(...steps, ...typing)).toBeLessThan(1500);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 });

@@ -11,6 +11,35 @@ export interface RawTextItem {
   italic: boolean;
 }
 
+/** What pdf.js can tell about a font. `name` is the PDF's own font name; it is only known when a document is opened with `fontExtraProperties`. */
+export interface FontFacts {
+  name?: string;
+  /** Generic CSS family pdf.js falls back to: serif, sans-serif or monospace. */
+  generic?: string;
+  bold?: boolean;
+  italic?: boolean;
+  black?: boolean;
+  serif?: boolean;
+  mono?: boolean;
+}
+
+/**
+ * The closest bundled family, and whether the font is a bold or slanted face.
+ * Weight and slant come from the style part of the name ("Arial-BoldMT", "Calibri,BoldItalic", "ABCDEF+Lato-Black", "CMBX12"),
+ * because PDF files rarely state them anywhere else. A family that merely contains such a word ("Blackadder-Regular") does not count.
+ */
+export function fontStyleOf(f: FontFacts): { fontFamily: FontFamily; bold: boolean; italic: boolean } {
+  const name = (f.name ?? '').replace(/^[A-Z]{6}\+/, ''); // subset tag
+  const cut = name.search(/[-,]/);
+  const style = cut >= 0 ? name.slice(cut + 1) : name;
+  const tex = /^(?:cm|ec|sf|lm)(bx|b)?(ti|sl)?\d/i.exec(name); // Computer Modern: CMBX12, CMTI10, CMBXTI10
+  const bold = f.bold === true || f.black === true || /bold|black|heavy|demi/i.test(style) || !!tex?.[1];
+  const italic = f.italic === true || /italic|oblique|ital$|slanted|kursiv/i.test(style) || /(?:^|[a-z])It$/.test(style) || !!tex?.[2];
+  const mono = f.mono === true || f.generic === 'monospace' || /mono|courier|consol|typewriter/i.test(name);
+  const serif = f.serif === true || f.generic === 'serif' || /times|georgia|garamond|roman|cambria|palatino|minion/i.test(name);
+  return { fontFamily: mono ? 'Courier' : serif ? 'TimesRoman' : 'Helvetica', bold, italic };
+}
+
 const ASCENT = 0.82;
 const DESCENT = 0.22;
 

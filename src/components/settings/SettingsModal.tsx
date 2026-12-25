@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CircleCheck, CircleX, Download, PlayCircle, Share, SquarePlus, Trash2 } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleX, Download, PlayCircle, Share, SquarePlus, Trash2 } from 'lucide-react';
 import { setTierOverride } from '../../core/deviceTier';
 import { isNative } from '../../core/native';
 import type { TierOverride } from '../../types/pdf';
@@ -90,12 +90,18 @@ function Offline() {
   return (
     <section>
       <Title>Offline use</Title>
-      <p className="mb-3 text-[13px] text-fog-300">Status: <b className="text-fog-100">{status}</b></p>
+      <p className="mb-3 text-[13px] leading-relaxed text-fog-300">
+        Status: <b className="text-fog-100">{status}</b>
+        {/* The status is about the app. OCR in a browser is an extra download, which the status does not count. */}
+        {!native && <span className="block text-fog-400">Redline itself needs no connection. OCR needs one until its optional pack is on this device.</span>}
+      </p>
       {checks && (
         <ul className="mb-3 space-y-2 rounded-xl bg-ink-950 p-4 ring-1 ring-inset ring-line/6" data-testid="self-test">
           {checks.map((c) => (
-            <li key={c.label} data-ok={c.ok} className="flex gap-2.5 text-[13px]">
-              {c.ok ? <CircleCheck size={17} className="shrink-0 text-ok" aria-label="Passed" /> : <CircleX size={17} className="shrink-0 text-red-soft" aria-label="Failed" />}
+            <li key={c.label} data-ok={c.ok} data-optional={c.optional || undefined} className="flex gap-2.5 text-[13px]">
+              {c.ok ? <CircleCheck size={17} className="shrink-0 text-ok" aria-label="Passed" />
+                : c.optional ? <CircleDashed size={17} className="shrink-0 text-fog-400" aria-label="Optional, not set up" />
+                  : <CircleX size={17} className="shrink-0 text-red-soft" aria-label="Failed" />}
               <span><span className="block font-medium">{c.label}</span><span className="text-fog-400">{c.detail}</span></span>
             </li>
           ))}
@@ -166,7 +172,7 @@ function Storage() {
 
 /** The Android app carries the models in its package and only copies them here on first use. */
 const ocrState = (models: string[], lang: string) =>
-  models.some((m) => m.includes(`/${lang}.`)) ? 'Stored' : isNative() ? 'In the app' : 'Not stored';
+  models.some((m) => m.includes(`/${lang}.`)) ? 'Stored' : isNative() ? 'In the app' : 'Not downloaded (optional)';
 
 async function clearDrafts(): Promise<void> {
   try {

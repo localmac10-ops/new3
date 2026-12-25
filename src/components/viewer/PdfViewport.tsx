@@ -6,7 +6,7 @@ import { displaySize, pageRotation } from '../../core/coordinates';
 import { attachGestures } from '../../core/touchGestures';
 import { PdfPageCanvas } from './PdfPageCanvas';
 import { ScanBanner } from './ScanBanner';
-import { cancelStrokes, nearPages, pagePool, isOnScreen } from './viewport';
+import { cancelStrokes, mostVisiblePage, nearPages, pagePool, isOnScreen } from './viewport';
 import { useIsDesktop, useProfile } from '../hooks';
 import { IconButton } from '../ui';
 
@@ -20,6 +20,9 @@ export function PdfViewport() {
   const pages = usePages();
   const zoom = useUi((s) => s.zoom);
   const scrollTo = useUi((s) => s.scrollTo);
+  const covered = useUi((s) => s.sheet?.cover ?? 0);
+  // With a keyboard open only a strip of the page is left. The buttons would hide the line being edited; pinching still zooms.
+  const cramped = useUi((s) => s.sheet !== null && s.sheet.cover > 0 && s.sheet.room < 150);
   const { tier } = useProfile();
   const desktop = useIsDesktop();
   const scroller = useRef<HTMLDivElement>(null);
@@ -115,10 +118,7 @@ export function PdfViewport() {
     if (!el) return;
     let timer: ReturnType<typeof setTimeout>;
     const onScroll = () => {
-      const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
-      const nodes = [...el.querySelectorAll<HTMLElement>('[data-page-index]')];
-      const hit = nodes.findIndex((n) => n.getBoundingClientRect().bottom + GAP / 2 >= middle);
-      const index = hit < 0 ? nodes.length - 1 : hit;
+      const index = mostVisiblePage(el, uiStore.get().sheet?.cover ?? 0);
       if (index >= 0 && index !== uiStore.get().currentPage) uiStore.set({ currentPage: index });
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -131,6 +131,16 @@ export function PdfViewport() {
       el.removeEventListener('scroll', onScroll);
     };
   }, []);
+  // The tool sheet rising or sinking, a zoom or a turn of the screen changes what is in view without a scroll.
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || width === 0) return;
+    const frame = requestAnimationFrame(() => {
+      const index = mostVisiblePage(el, covered);
+      if (index >= 0 && index !== uiStore.get().currentPage) uiStore.set({ currentPage: index });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [covered, width, scale, pages.length]);
 
   useEffect(() => {
     if (!scrollTo || width === 0) return;
@@ -158,9 +168,9 @@ export function PdfViewport() {
             ))}
           </div>
         </div>
-        <div role="group" aria-label="Zoom" className="floating absolute bottom-[calc(var(--sheet-pad,0px)+14px)] right-3 z-10 flex items-center rounded-xl shadow-float ring-1 ring-line/8 md:right-4">
+        <div role="group" aria-label="Zoom" hidden={cramped} className="floating absolute bottom-[calc(var(--sheet-pad,0px)+14px)] right-3 z-10 flex items-center rounded-xl shadow-float ring-1 ring-line/8 md:right-4">
           <IconButton icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
-          <button type="button" className="w-14 text-center text-[13px] font-semibold tabular-nums text-fog-200" title="Fit width" onClick={() => zoomAt(1)}>
+          <button type="button" className="h-11 w-14 rounded-lg text-center text-[13px] font-semibold tabular-nums text-fog-200 transition-colors hover:bg-line/6" title="Fit width" onClick={() => zoomAt(1)}>
             {Math.round(zoom * 100)}%
           </button>
           <IconButton icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />

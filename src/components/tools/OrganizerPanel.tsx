@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Camera, Copy, FilePlus2, ImageDown, RotateCw, Scissors, Trash2 } from 'lucide-react';
 import { commit, reorderPages, requireContent, setStamps, useDoc, usePages } from '../../store/documentStore';
-import { organizeStore, useOrganize } from '../../store/organizeStore';
+import { markMoved, organizeStore, useOrganize } from '../../store/organizeStore';
 import { attempt, countMarks, downloadBlob, openFiles, readSource } from '../../store/session';
 import { setTool, toast } from '../../store/uiStore';
 import { runJob } from '../../workers/jobQueue';
@@ -26,7 +26,11 @@ export function OrganizerPanel() {
   const none = selected.size === 0;
 
   // Applied at once, never after an await: two quick taps must not run in the wrong order.
-  const nudge = (dir: -1 | 1) => reorderPages('Move pages', nudgePages(livePages(requireContent()), selected, dir));
+  const nudge = (dir: -1 | 1) => {
+    reorderPages('Move pages', nudgePages(livePages(requireContent()), selected, dir));
+    markMoved(selected); // the grid scrolls to them: they may have left the part the panel leaves free
+  };
+  const canMove = (dir: -1 | 1) => !none && nudgePages(pages, selected, dir).some((p, i) => p !== pages[i]);
   const remove = () => {
     if (selected.size >= count) return toast('A document needs at least one page.', 'error');
     commit('Delete pages', deleteDeltas(selected));
@@ -42,14 +46,23 @@ export function OrganizerPanel() {
   return (
     <>
       <div>
-        <p className="mb-2 text-[13px] text-fog-400" aria-live="polite">{none ? 'Tap pages to select them. Drag the grip to reorder.' : `${selected.size} of ${count} selected`}</p>
-        <div className="grid grid-cols-3 gap-2">
-          <Button icon={ArrowLeft} disabled={none} onClick={() => nudge(-1)}>Earlier</Button>
-          <Button icon={ArrowRight} disabled={none} onClick={() => nudge(1)}>Later</Button>
-          <Button icon={RotateCw} disabled={none} onClick={() => commit('Rotate pages', rotateDeltas(selected, 90))}>Rotate</Button>
-          <Button icon={Copy} disabled={none} onClick={() => commit('Duplicate pages', duplicateDeltas(requireContent().pages, selected))}>Copy</Button>
-          <Button icon={Trash2} disabled={none} onClick={remove}>Delete</Button>
-          <Button onClick={() => organizeStore.set({ selected: new Set(none ? pages.map((p) => p.id) : []) })}>{none ? 'All' : 'None'}</Button>
+        <div className="mb-2 flex min-h-11 items-center justify-between gap-2">
+          <p className="text-[13px] leading-snug text-fog-400" aria-live="polite">
+            {none ? 'Tap pages to select them. Drag a grip, or hold a page, to move it.' : `${selected.size} of ${count} selected`}
+          </p>
+          <Button tone="ghost" className="-mr-2 shrink-0 whitespace-nowrap px-3" onClick={() => organizeStore.set({ selected: new Set(none ? pages.map((p) => p.id) : []) })}>
+            {none ? 'Select all' : 'Select none'}
+          </Button>
+        </div>
+        {/* Moving comes first: it is all that shows when the phone's panel is at its lowest. */}
+        <div className="grid grid-cols-2 gap-2">
+          <Button icon={ArrowLeft} className="px-2" disabled={!canMove(-1)} onClick={() => nudge(-1)}>Move earlier</Button>
+          <Button icon={ArrowRight} className="px-2" disabled={!canMove(1)} onClick={() => nudge(1)}>Move later</Button>
+        </div>
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          <Button icon={RotateCw} className="px-2" disabled={none} onClick={() => commit('Rotate pages', rotateDeltas(selected, 90))}>Rotate</Button>
+          <Button icon={Copy} className="px-2" disabled={none} onClick={() => commit('Duplicate pages', duplicateDeltas(requireContent().pages, selected))}>Copy</Button>
+          <Button icon={Trash2} className="px-2" disabled={none} onClick={remove}>Delete</Button>
         </div>
       </div>
 

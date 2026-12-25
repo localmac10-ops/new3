@@ -6,17 +6,35 @@ import { newId } from '../store/documentStore';
 /** Marks grow by this many points on every side, so that no letter edge survives. */
 export const BLEED_PT = 1.5;
 
-/** Words whose middle lies under a mark. */
+/** Words whose middle lies under a mark, one line of the page per line: the audit searches for each line on its own. */
 export function textUnder(lines: TextLine[], glyphs: Glyph[], rect: PdfRect): string {
-  const near = lines.filter((l) => intersects(l.rect, rect));
-  return findMatches(near, glyphs, /\S+/g)
-    .filter(({ rect: r }) => contains(rect, { x: r.x + r.width / 2, y: r.y + r.height / 2 }))
-    .map((m) => m.text).join(' ');
+  return lines.filter((l) => intersects(l.rect, rect))
+    .map((l) => findMatches([l], glyphs, /\S+/g)
+      .filter(({ rect: r }) => contains(rect, { x: r.x + r.width / 2, y: r.y + r.height / 2 }))
+      .map((m) => m.text).join(' '))
+    .filter(Boolean).join('\n');
 }
 
 /** `label` says how the mark came about. `matchedText` is what the audit looks for afterwards. */
 export function makeMark(page: PageDescriptor, rect: PdfRect, matchedText: string, label: string, fillColor: RedactionBox['fillColor']): RedactionBox {
   return { id: newId(), pageId: page.id, rot: pageRotation(page), rect, fillColor, label, matchedText: matchedText || undefined };
+}
+
+/** Marks among `found` that do not cover the place of an earlier mark on the same page. Searching twice adds nothing. */
+export function notYetMarked(found: RedactionBox[], existing: RedactionBox[]): RedactionBox[] {
+  const near = (a: number, b: number) => Math.abs(a - b) <= 0.5;
+  const same = (a: RedactionBox, b: RedactionBox) =>
+    a.pageId === b.pageId && near(a.rect.x, b.rect.x) && near(a.rect.y, b.rect.y) && near(a.rect.width, b.rect.width) && near(a.rect.height, b.rect.height);
+  const kept: RedactionBox[] = [];
+  for (const mark of found) if (![...existing, ...kept].some((m) => same(m, mark))) kept.push(mark);
+  return kept;
+}
+
+/** What a search tells the user. Scanning is blamed only if a searched page really has no text to search. */
+export function searchSummary(added: number, alreadyMarked: number, pagesWithoutText: number): string {
+  if (added) return `Marked ${added} match${added === 1 ? '' : 'es'}. Check them before applying.${alreadyMarked ? ` ${alreadyMarked} more ${alreadyMarked === 1 ? 'was' : 'were'} marked already.` : ''}`;
+  if (alreadyMarked) return 'Already marked.';
+  return pagesWithoutText ? 'No matches. Scanned pages need OCR first.' : 'No matches.';
 }
 
 /* ---------- Finding things to redact ---------- */
@@ -28,8 +46,9 @@ export const PATTERNS = {
   card: { label: 'Card numbers', re: /(?<!\d)(?:\d{4}[ -]?){3}\d{1,7}(?!\d)/g },
   aadhaar: { label: '12-digit ID / Aadhaar', re: /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g },
   pan: { label: 'PAN (India)', re: /\b[A-Z]{5}\d{4}[A-Z]\b/g },
-  // The sign may stand before or after the amount.
-  currency: { label: 'Amounts of money', re: /(?:[₹$€£]|\b(?:Rs\.?|INR|USD|EUR|GBP))\s?\d+(?:[.,]\d+)*(?:\s?(?:lakhs?|crores?|cr|million|billion|[mb]n|k)\b)?(?:\/-)?|(?<![\d.,])\d+(?:[.,]\d+| \d{3}(?!\d))*\s?[₹€£]/gi },
+  // The sign may stand before or after the amount. After it, a currency word or code counts too ("18,500 rupees", "99 USD"),
+  // and so do "/-" and lakh or crore, which are written for money only. A bare number never matches.
+  currency: { label: 'Amounts of money', re: /(?:[₹$€£]|\b(?:Rs\.?|INR|USD|EUR|GBP))\s?\d+(?:[.,]\d+)*(?:\s?(?:lakhs?|crores?|cr|million|billion|[mb]n|k)\b)?(?:\/-)?|(?<![\d.,])\d+(?:[.,]\d+| \d{3}(?!\d))*\s?[₹€£]|(?<![\w.,])\d+(?:[.,]\d+)*(?:\/-|\s?(?:(?:lakhs?|crores?)\b(?:\s(?:rupees?|dollars?|euros?|pounds?)\b)?|(?:(?:thousand|million|billion|[mb]n|k)\s)?(?:rupees?|dollars?|euros?|pounds?|INR|USD|EUR|GBP|Rs\.?)(?!\w)))/gi },
 } as const;
 export type PatternKey = keyof typeof PATTERNS;
 

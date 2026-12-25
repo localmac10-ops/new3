@@ -32,13 +32,16 @@ export const isNative = (): boolean => bridge()?.isNativePlatform?.() === true;
 /** How long the app shell gets for a call that waits for no person. A lost answer must not block every later save. */
 const ANSWER_MS = 30_000;
 
-function call<T>(method: string, options: object = {}, waitsForPerson = false): Promise<T> {
+/** For work that grows with the phone: going through its storage, copying a large file. Long, but an end: the list must not spin for ever. */
+const SLOW_ANSWER_MS = 120_000;
+
+function call<T>(method: string, options: object = {}, waitsForPerson = false, limitMs = ANSWER_MS): Promise<T> {
   const cap = bridge();
   if (!cap) return Promise.reject(new Error('This only works in the Android app.'));
   const asked = cap.nativePromise<T>('RedlineFiles', method, options);
   if (waitsForPerson) return asked;
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Android did not answer. Close Redline, open it again and try once more.')), ANSWER_MS);
+    const timer = setTimeout(() => reject(new Error('Android did not answer. Close Redline, open it again and try once more.')), limitMs);
     asked.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
@@ -163,4 +166,54 @@ export async function cameraAllowed(): Promise<boolean> {
 /** Deletes the photos the "Take photo" button left in the app's folder, once the page has read them. */
 export function clearCaptures(): Promise<unknown> {
   return call('clearCaptures');
+}
+
+/** One PDF on the phone's shared storage, as the app shell lists it. */
+export interface DevicePdf {
+  /** Means something to the app shell only, and only until the next list. */
+  id: string;
+  /** With its extension. */
+  name: string;
+  /** Where the file lies, for showing only. Empty at the top of the storage. */
+  folder: string;
+  size: number;
+  /** Last change, in milliseconds since 1970. */
+  modified: number;
+}
+
+export interface DevicePdfList {
+  /** Newest first. */
+  files: DevicePdf[];
+  /** True when the phone holds more PDFs than the list carries. */
+  more: boolean;
+}
+
+/** True when Android lets Redline read the files on the phone right now. Asks nobody. */
+export async function filesAccess(): Promise<boolean> {
+  return (await call<{ granted?: boolean }>('filesAccess')).granted === true;
+}
+
+/** Sends the user to Android's screen for file access and settles when they are back, with what they chose. */
+export async function askFilesAccess(): Promise<boolean> {
+  return (await call<{ granted?: boolean }>('askFilesAccess', {}, true)).granted === true;
+}
+
+/** The PDFs on the phone. Fails with a sentence for the user when access is missing or the storage cannot be read. */
+export async function listPdfs(): Promise<DevicePdfList> {
+  const out = await call<{ files?: Partial<DevicePdf>[]; more?: boolean }>('listPdfs', {}, false, SLOW_ANSWER_MS);
+  const files: DevicePdf[] = [];
+  // An entry without an id or a name can be neither opened nor shown.
+  for (const f of Array.isArray(out.files) ? out.files : []) {
+    if (typeof f?.id !== 'string' || typeof f.name !== 'string' || !f.name) continue;
+    files.push({ id: f.id, name: f.name, folder: typeof f.folder === 'string' ? f.folder : '', size: Number(f.size) || 0, modified: Number(f.modified) || 0 });
+  }
+  return { files, more: out.more === true };
+}
+
+/**
+ * Has the app shell hand one listed PDF over like a file from another app: it arrives through onIncoming and takeIncoming.
+ * Fails with a sentence for the user when the file is gone or cannot be read.
+ */
+export async function openDevicePdf(id: string): Promise<void> {
+  await call('openPdf', { id }, false, SLOW_ANSWER_MS);
 }

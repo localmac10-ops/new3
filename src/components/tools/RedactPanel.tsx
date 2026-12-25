@@ -6,7 +6,7 @@ import { addItems, removeItems, requireContent, updateItems, useDoc } from '../.
 import { attempt, redactDocument } from '../../store/session';
 import { toast, uiStore, useUi } from '../../store/uiStore';
 import { getGlyphs, getTextLines } from '../../core/pdfLoader';
-import { findMatches, literalPattern, makeMark, PATTERNS, type PatternKey } from '../../core/redactionMarks';
+import { findMatches, literalPattern, makeMark, notYetMarked, PATTERNS, searchSummary, type PatternKey } from '../../core/redactionMarks';
 import { runJob } from '../../workers/jobQueue';
 import { useProfile } from '../hooks';
 import { Button, Hint, IconButton, inputClass, Segmented, Slider } from '../ui';
@@ -23,13 +23,17 @@ export default function RedactPanel() {
   const [confirm, setConfirm] = useState(false);
 
   const markAll = (re: RegExp, label: string) => attempt(() => runJob('Searching', async (job) => {
+    let pagesWithoutText = 0;
     const found = (await job.each(livePages(requireContent()), async (page) => {
-      const lines = (await getTextLines(page)).filter((l) => l.text.search(re) >= 0);
+      const all = await getTextLines(page);
+      if (!all.length) pagesWithoutText++;
+      const lines = all.filter((l) => l.text.search(re) >= 0);
       if (!lines.length) return [];
-      return findMatches(lines, await getGlyphs(page), re).map((m) => ({ layer: 'redactions' as const, item: makeMark(page, m.rect, m.text, label, uiStore.get().redactFill) }));
+      return findMatches(lines, await getGlyphs(page), re).map((m) => makeMark(page, m.rect, m.text, label, uiStore.get().redactFill));
     })).flat();
-    if (found.length) addItems(`Mark ${label.toLowerCase()}`, found);
-    toast(found.length ? `Marked ${found.length} match${found.length === 1 ? '' : 'es'}. Check them before applying.` : 'No matches. Scanned pages need OCR first.');
+    const fresh = notYetMarked(found, liveMarks(requireContent()));
+    if (fresh.length) addItems(`Mark ${label.toLowerCase()}`, fresh.map((item) => ({ layer: 'redactions' as const, item })));
+    toast(searchSummary(fresh.length, found.length - fresh.length, pagesWithoutText));
     setReport(null);
   }));
   const paint = (redactFill: RedactionBox['fillColor']) => {

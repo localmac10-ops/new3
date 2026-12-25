@@ -7,7 +7,7 @@ import { annotationRect, livePages, placedItems, placedRect, SIGNATURE_VIEW } fr
 import { addItems, removeItems, updateItems, useDoc } from '../../store/documentStore';
 import { uiStore, useUi, type UiState } from '../../store/uiStore';
 import { attempt } from '../../store/session';
-import { getGlyphs, getTextLines } from '../../core/pdfLoader';
+import { getGlyphs, getTextLines, withFontStyle } from '../../core/pdfLoader';
 import { INK_TENSION, inkPath, makeHighlight, makeInk, makeNote, thinPoints } from '../../core/annotationEngine';
 import { makeField } from '../../core/formEngine';
 import { BLEED_PT, makeMark, textUnder } from '../../core/redactionMarks';
@@ -146,7 +146,7 @@ export const PageOverlay = memo(function PageOverlay({ page, index, size, scale 
       const shown = mapRect(pdfToDisplay(page.view, rotation), line.rect);
       const sample = samplePage(page.id, shown, size.w);
       const colors = sample ? engine.sampleColors(sample.img, sample.box) : { bg: '#ffffff', ink: '#111827' };
-      const t = await engine.editLine(page, line, colors);
+      const t = await engine.editLine(page, await withFontStyle(page, line), colors);
       addItems('Edit text', [{ layer: 'textEdits', item: t }]);
       uiStore.set({ selectedId: t.id });
     }
@@ -265,6 +265,9 @@ function ItemView({ placed, page, scale, selected, pickable, toPoint }: ItemProp
   const m = localToDisplay(rect, rot, page.view, pageRotation(page));
   const { w, h } = visualSize(rect, rot);
   const px = 1 / scale;
+  // A note is drawn about 12 px small. Where notes are worked on, a finger gets a full touch target around it.
+  const noteTool = useUi((s) => s.tool === 'annotate');
+  const reach = kind === 'note' && noteTool ? Math.max(w, h, 45 * px) : 0; // a hair over 44: rounding must not take it under
 
   const begin = (what: Drag['kind']) => (e: React.PointerEvent) => {
     if (!pickable || e.button !== 0 || !e.isPrimary) return;
@@ -303,23 +306,25 @@ function ItemView({ placed, page, scale, selected, pickable, toPoint }: ItemProp
       onPointerUp={end}
       onPointerCancel={() => setDrag(null)}
     >
+      {reach > 0 && <rect data-hit="note" x={(w - reach) / 2} y={(h - reach) / 2} width={reach} height={reach} fill="transparent" />}
       <Body p={shown} w={w} h={h} page={page} />
       {selected && pickable && (
         <>
           <rect x={-3 * px} y={-3 * px} width={w + 6 * px} height={h + 6 * px} fill="none" className="stroke-red-line" strokeWidth={1.5 * px} strokeDasharray={`${5 * px} ${3 * px}`} pointerEvents="none" />
           {resize && (
             <g onPointerDown={begin('size')} className="cursor-nwse-resize" data-handle="resize">
-              <circle cx={w} cy={resize === 'width' ? h / 2 : h} r={20 * px} fill="transparent" />
+              <circle cx={w} cy={resize === 'width' ? h / 2 : h} r={22 * px} fill="transparent" />
               <circle cx={w} cy={resize === 'width' ? h / 2 : h} r={6 * px} className="fill-white stroke-red-line" strokeWidth={2 * px} />
             </g>
           )}
-          <g role="button" aria-label="Delete" className="cursor-pointer" transform={`translate(${w} ${-4 * px}) scale(${px})`}
+          {/* On a rewritten line the cross takes the rewrite away and the line itself comes back. */}
+          <g role="button" aria-label={placed.layer === 'textEdits' && !placed.item.isNewBlock ? 'Discard this edit' : 'Delete'} className="cursor-pointer" transform={`translate(${w} ${-4 * px}) scale(${px})`}
             onPointerDown={(e) => {
               e.stopPropagation();
               uiStore.set({ selectedId: null });
               removeItems('Delete', [id]);
             }}>
-            <circle r={20} cy={-10} fill="transparent" />
+            <circle r={22} cy={-10} fill="transparent" />
             <circle r={11} cy={-10} className="fill-red-deep" />
             <path d="M-4 -14L4 -6M4 -14L-4 -6" stroke="#fff" strokeWidth={2} strokeLinecap="round" />
           </g>

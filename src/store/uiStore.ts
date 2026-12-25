@@ -11,6 +11,18 @@ export interface Toast {
   id: number;
   tone: 'info' | 'success' | 'error';
   text: string;
+  /** How often the same notice came in while it was showing. */
+  count: number;
+}
+
+/** Where the phone's tool panel is, in pixels, once it has come to rest. */
+export interface SheetPlace {
+  /** How much of the page area's lower end it covers. */
+  cover: number;
+  /** How much of the page area stays free above it. */
+  room: number;
+  /** Its width when it stands beside the page instead (phone held sideways). */
+  beside: number;
 }
 
 export interface UiState {
@@ -34,13 +46,15 @@ export interface UiState {
   pendingSignature: SavedSignature | null;
   password: { retry: boolean; name: string; answer(pw: string | null): void } | null;
   toasts: Toast[];
+  /** Set by the phone's tool panel while it is open. */
+  sheet: SheetPlace | null;
 }
 
 export const uiStore = createStore<UiState>({
   tool: 'select', modal: null, selectedId: null, zoom: 1, currentPage: 0, scrollTo: null,
   annotateMode: 'highlight', highlightColor: '#FFE066', inkColor: '#E5283C', inkWidth: 2, highlightOpacity: 1, inkOpacity: 1,
   redactFill: '#000000', textMode: 'edit',
-  formMode: 'fill', pendingSignature: null, password: null, toasts: [],
+  formMode: 'fill', pendingSignature: null, password: null, toasts: [], sheet: null,
 });
 export const useUi = <R,>(select: (s: UiState) => R): R => useStore(uiStore, select);
 
@@ -50,13 +64,27 @@ export function setTool(tool: ToolId): void {
   else uiStore.set({ tool, selectedId: null, pendingSignature: null });
 }
 
+/** Never more notices at once than this: they lie over the page, and a pile of them buries it. */
+export const MAX_TOASTS = 2;
 let toastId = 0;
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
 export function toast(text: string, tone: Toast['tone'] = 'info'): void {
-  const id = ++toastId;
-  // A new notice replaces the last one. Errors stay until read or timed out.
-  uiStore.set({ toasts: [...uiStore.get().toasts.filter((t) => t.tone === 'error').slice(-2), { id, tone, text }] });
-  setTimeout(() => dismissToast(id), tone === 'error' ? 9000 : 4000);
+  const { toasts } = uiStore.get();
+  // The same notice again is counted on the one that shows, which then stays its full time once more.
+  const same = toasts.find((t) => t.text === text && t.tone === tone);
+  const id = same ? same.id : ++toastId;
+  uiStore.set({
+    toasts: same
+      ? toasts.map((t) => (t === same ? { ...t, count: t.count + 1 } : t))
+      // A new notice replaces the last one. An error stays until read or timed out, and the oldest makes room.
+      : [...toasts.filter((t) => t.tone === 'error'), { id, tone, text, count: 1 }].slice(-MAX_TOASTS),
+  });
+  clearTimeout(timers.get(id));
+  timers.set(id, setTimeout(() => dismissToast(id), tone === 'error' ? 7000 : 4000));
 }
 export function dismissToast(id: number): void {
-  uiStore.set({ toasts: uiStore.get().toasts.filter((t) => t.id !== id) });
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  const { toasts } = uiStore.get();
+  if (toasts.some((t) => t.id === id)) uiStore.set({ toasts: toasts.filter((t) => t.id !== id) });
 }

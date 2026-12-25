@@ -9,16 +9,19 @@ import android.provider.OpenableColumns;
 import androidx.core.content.IntentCompat;
 import com.getcapacitor.Logger;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * Files that other apps hand to Redline with "Open with" or "Share".
+ * Files that other apps hand to Redline with "Open with" or "Share", and the ones the user picks from the
+ * list of PDFs on the phone, which reach the page the same way.
  *
  * The permission to read such a file ends with the activity that received it, and the page can only read
  * files, not content URIs of other apps. So each file is copied into the cache at once and queued until
@@ -108,6 +111,22 @@ final class IncomingFiles {
         TempFiles.WORKER.execute(() -> copyAll(app, uris, declaredType));
     }
 
+    /**
+     * Copies a PDF from the phone's storage and queues it like a file another app sent. The file itself is
+     * only read. Runs on the calling thread, which must not be the main thread, so that the caller learns
+     * whether the page has a file to open.
+     *
+     * @param deadline the moment on {@link System#nanoTime} after which the caller no longer waits. A copy
+     *     that is not done by then is given up and removed, so that no file turns up on a page that was
+     *     already told there would be none.
+     * @throws FileRules.TooLarge when the file is larger than the page can take
+     * @throws FileRules.TookTooLong when the deadline passed first
+     */
+    static void takeIn(Context context, File pdf, long deadline) throws IOException {
+        Context app = context.getApplicationContext();
+        queue(Collections.singletonList(store(app, () -> PhonePdfs.read(pdf), pdf.getName(), FileRules.PDF, deadline)));
+    }
+
     /** Hands over everything queued so far. Each file is returned once. */
     static List<Entry> take() {
         synchronized (QUEUE) {
@@ -164,22 +183,27 @@ final class IncomingFiles {
         }
 
         if (!copied.isEmpty()) {
-            synchronized (QUEUE) {
-                QUEUE.addAll(copied);
-            }
-            Runnable onQueued;
-            synchronized (IncomingFiles.class) {
-                onQueued = listener;
-            }
-            if (onQueued != null) {
-                onQueued.run();
-            }
+            queue(copied);
         }
         if (unreadable > 0) {
             Notice.show(app, app.getResources().getQuantityString(R.plurals.incoming_unreadable, unreadable, unreadable));
         }
         if (unsupported > 0) {
             Notice.show(app, app.getResources().getQuantityString(R.plurals.incoming_unsupported, unsupported, unsupported));
+        }
+    }
+
+    /** Puts copies in line for the page and tells it, if it is there to be told. */
+    private static void queue(List<Entry> copied) {
+        synchronized (QUEUE) {
+            QUEUE.addAll(copied);
+        }
+        Runnable onQueued;
+        synchronized (IncomingFiles.class) {
+            onQueued = listener;
+        }
+        if (onQueued != null) {
+            onQueued.run();
         }
     }
 
@@ -201,17 +225,31 @@ final class IncomingFiles {
         if (mime == null) {
             return null;
         }
+        // No page waits for a file that another app sends, so the copy may take the time it needs.
+        return store(app, () -> resolver.openInputStream(uri), displayName, mime, System.nanoTime() + Long.MAX_VALUE / 2);
+    }
 
+    /** Where the bytes of a file come from. May give null, as a provider does when it has nothing to give. */
+    private interface Source {
+        InputStream open() throws IOException;
+    }
+
+    /**
+     * Copies a file into a folder of its own in the cache, a piece at a time, so that it is never held in
+     * memory as a whole. The copy ends at {@link FileRules#MAX_INCOMING_BYTES}: what another app points at
+     * need not be a file with an end. Nothing is left in the cache when the copy fails.
+     */
+    private static Entry store(Context app, Source source, String displayName, String mime, long deadline) throws IOException {
         // The page fetches the copy by URL, where characters such as # and % in a path change its meaning.
         // So the copy gets a plain name on disk, and the real name travels beside it.
         File folder = TempFiles.newFolder(TempFiles.incoming(app));
         try {
             File copy = new File(folder, FileRules.defaultName(mime));
-            try (InputStream in = resolver.openInputStream(uri); OutputStream out = new FileOutputStream(copy)) {
+            try (InputStream in = source.open(); OutputStream out = new FileOutputStream(copy)) {
                 if (in == null) {
                     throw new FileNotFoundException("The provider returned no data");
                 }
-                TempFiles.copy(in, out);
+                FileRules.copyBounded(in, out, FileRules.MAX_INCOMING_BYTES, deadline);
             }
             if (mime.equals(FileRules.ANY_IMAGE)) {
                 // The sender only said "an image" and the name gave nothing away, so the first bytes decide.

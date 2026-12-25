@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Camera, FileStack, FolderOpen, Images, RotateCcw, ShieldCheck, Trash2, X, type LucideIcon } from 'lucide-react';
 import { TOOLS } from '../../tools';
-import { setTool } from '../../store/uiStore';
+import { setTool, toast } from '../../store/uiStore';
 import { installApp, pwaLabel, usePwa } from '../../store/pwaStore';
 import { livePages } from '../../core/docContent';
 import { isNative } from '../../core/native';
 import type { SavedSession } from '../../core/storage';
-import { Button, cx, IconButton } from '../ui';
+import { Button, cx, IconButton, Modal } from '../ui';
+import { DevicePdfs } from './DevicePdfs';
 
 const HIDE_INSTALL = 'redline_hide_install';
 
@@ -16,12 +17,14 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
   // The tab went away with unexported edits. Everything else was put aside on purpose.
   const crashed = drafts.find((d) => d.open && d.dirty);
   const recent = drafts.filter((d) => d !== crashed);
+  // A draft can hold hours of work and cannot be brought back, so deleting one is asked about first.
+  const [doomed, setDoomed] = useState<SavedSession | null>(null);
   return (
     <main className="desk thin-scroll min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col justify-center gap-8 px-5 py-7 md:gap-12 md:px-10 md:py-12">
         <div className="grid items-center gap-7 md:grid-cols-[1.15fr_1fr] md:gap-14">
           <div className="order-2 min-w-0 md:order-1">
-            {crashed && <CrashBanner draft={crashed} onRestore={onRestore} onForget={onForget} />}
+            {crashed && <CrashBanner draft={crashed} onRestore={onRestore} onForget={setDoomed} />}
             <h1 className="max-w-[13ch] text-[2.4rem] font-bold leading-[1.02] tracking-[-0.035em] md:text-[3.75rem]">
               Every PDF job. Nothing leaves this device.
             </h1>
@@ -35,9 +38,12 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
               <Tile icon={FileStack} label="Merge files" hint="Pick several at once" onClick={() => onOpen()} />
             </div>
           </div>
-          <ProofSheet hiddenOnPhone={drafts.length > 0} />
+          {/* On a phone the drawing makes way for what the user came back for: drafts, and in the Android app the PDFs on the phone. */}
+          <ProofSheet hiddenOnPhone={drafts.length > 0 || isNative()} />
         </div>
-        {recent.length > 0 && <RecentDrafts drafts={recent} onRestore={onRestore} onForget={onForget} />}
+        {/* Android app: right under the four tiles, where a thumb lands next. A browser has no such list. */}
+        {isNative() && <DevicePdfs />}
+        {recent.length > 0 && <RecentDrafts drafts={recent} onRestore={onRestore} onForget={setDoomed} />}
         <ul className="grid grid-cols-2 gap-x-6 border-t border-line/8 pt-4 md:grid-cols-5 md:pt-6">
           {TOOLS.filter((t) => t.id !== 'select').map(({ id, label, icon: Icon, blurb }) => (
             <li key={id}>
@@ -56,6 +62,23 @@ export function EmptyDropzone({ onOpen, drafts, onRestore, onForget }: {
         </ul>
         <PrivacyStrip />
       </div>
+      {doomed && (
+        <Modal title="Delete this draft?" onClose={() => setDoomed(null)} footer={
+          <>
+            <Button className="flex-1" onClick={() => setDoomed(null)}>Keep it</Button>
+            <Button tone="primary" icon={Trash2} className="flex-1" onClick={() => {
+              setDoomed(null);
+              onForget(doomed);
+              toast(`Deleted the draft ${doomed.name}.`);
+            }}>Delete</Button>
+          </>
+        }>
+          <p className="text-sm leading-relaxed text-fog-300">
+            <b className="break-words text-fog-100">{doomed.name}</b> ({describe(doomed)}){doomed.dirty && ' has edits that were never saved as a PDF. It'} will
+            be removed from this device and cannot be brought back.
+          </p>
+        </Modal>
+      )}
     </main>
   );
 }

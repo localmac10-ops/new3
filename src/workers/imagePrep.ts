@@ -1,17 +1,19 @@
-import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
+import type { ImagePrepRequest, ImagePrepResponse, PageFindRequest, PageFindResponse, ScanWarpRequest, SignatureCutoutRequest } from '../types/workers';
+import type { Quad } from '../core/docDetect';
 import { disposeCanvas } from '../core/canvasPool';
 import { canvasToBlob } from '../core/pdfLoader';
 import { isNative } from '../core/native';
 import { WorkerCrashed } from './jobQueue';
 
 export type ImagePrepResult = Extract<ImagePrepResponse, { ok: true }>;
-type Request = ImagePrepRequest | SignatureCutoutRequest;
+type Request = ImagePrepRequest | SignatureCutoutRequest | ScanWarpRequest;
 /** What to do with the pixels. `runImagePrep` adds the pixels themselves. */
 type Task = Request extends infer R ? (R extends Request ? Omit<R, 'id' | 'width' | 'height' | 'rgbaBuffer'> : never) : never;
+type Reply = ImagePrepResult | PageFindResponse;
 
 let worker: Worker | null = null;
 let nextId = 1;
-const pending = new Map<string, { resolve(r: ImagePrepResult): void; reject(e: Error): void }>();
+const pending = new Map<string, { resolve(r: Reply): void; reject(e: Error): void }>();
 
 function failAll(err: Error): void {
   worker?.terminate();
@@ -23,7 +25,7 @@ function failAll(err: Error): void {
 function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('./imagePrep.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<ImagePrepResponse>) => {
+    worker.onmessage = (e: MessageEvent<ImagePrepResponse | PageFindResponse>) => {
       const p = pending.get(e.data.id);
       pending.delete(e.data.id);
       if (e.data.ok) p?.resolve(e.data);
@@ -34,8 +36,8 @@ function getWorker(): Worker {
   return worker;
 }
 
-/** Pixels move to the worker and back without copies. Aborting kills the worker mid-page. */
-export function runImagePrep(img: ImageData, task: Task, signal?: AbortSignal): Promise<ImagePrepResult> {
+/** Pixels move to the worker without copies. Aborting kills the worker mid-page. */
+function send(img: ImageData, task: Task | Pick<PageFindRequest, 'op'>, signal?: AbortSignal): Promise<Reply> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = String(nextId++);
@@ -47,8 +49,18 @@ export function runImagePrep(img: ImageData, task: Task, signal?: AbortSignal): 
       reject: (e) => { done(); reject(e); },
     });
     const rgbaBuffer = img.data.buffer as ArrayBuffer;
-    getWorker().postMessage({ ...task, id, width: img.width, height: img.height, rgbaBuffer } as Request, [rgbaBuffer]);
+    getWorker().postMessage({ ...task, id, width: img.width, height: img.height, rgbaBuffer } as Request | PageFindRequest, [rgbaBuffer]);
   });
+}
+
+/** Changes the pixels in the worker and hands them back, again without copies. */
+export async function runImagePrep(img: ImageData, task: Task, signal?: AbortSignal): Promise<ImagePrepResult> {
+  return (await send(img, task, signal)) as ImagePrepResult;
+}
+
+/** The sheet of paper in a small photo, or null when none stands out. */
+export async function runPageFind(img: ImageData, signal?: AbortSignal): Promise<Quad | null> {
+  return ((await send(img, { op: 'FIND_PAGE' }, signal)) as PageFindResponse).quad;
 }
 
 /** Reads the pixels and frees the canvas in the same step. */

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bold, Highlighter, Italic, MousePointer2, PenLine, StickyNote } from 'lucide-react';
+import { Bold, Highlighter, Italic, MousePointer2, PenLine, StickyNote, Undo2 } from 'lucide-react';
 import type { FontFamily, InlineTextEdit } from '../../types/pdf';
 import { requireContent, updateItems } from '../../store/documentStore';
 import { uiStore, useUi, type AnnotateMode } from '../../store/uiStore';
@@ -83,7 +83,10 @@ function TextEditor({ object }: { object: InlineTextEdit }) {
       {overflows(object) && <p role="alert" className="text-[13px] text-red-soft">The text does not fit. Make the box larger or the text shorter.</p>}
       <Swatches label="Text colour" colors={['#111827', '#E5283C', '#1C4ED8', '#FFFFFF']} value={object.textColorHex} onChange={(textColorHex) => change({ textColorHex })} />
       {!object.isNewBlock && <Hint>The old text is covered, not deleted, and can still be copied. Use Redact for anything secret.</Hint>}
-      <DeleteSelected id={object.id} />
+      {/* Removing the edit of a line uncovers the line. It does not delete the line. */}
+      {object.isNewBlock
+        ? <DeleteSelected id={object.id} label="Delete this text" />
+        : <DeleteSelected id={object.id} label="Discard this edit, keep the original line" icon={Undo2} />}
     </div>
   );
 }
@@ -130,7 +133,7 @@ export function AnnotatePanel() {
             <textarea key={note.id} autoFocus rows={3} className={inputClass} placeholder="Write a comment" value={note.noteText}
               onChange={(e) => updateItems('Edit note', [{ layer: 'annotations', item: { ...note, noteText: e.target.value } }], `note:${note.id}`)} />
           </Labeled>
-          <DeleteSelected id={note.id} />
+          <DeleteSelected id={note.id} label="Delete this note" />
         </div>
       )}
     </>

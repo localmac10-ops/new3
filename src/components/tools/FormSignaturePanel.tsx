@@ -66,14 +66,17 @@ export function SignPanel() {
                     ? <svg viewBox={`0 0 ${SIGNATURE_VIEW} ${SIGNATURE_VIEW / s.aspectRatio}`} className="size-full"><path d={s.svgPathData} fill={s.strokeColorHex} /></svg>
                     : <img src={s.pngDataUrl} alt="" className="max-h-full max-w-full" />}
                 </button>
-                <input aria-label="Signature name" className="mt-1 min-h-9 w-full rounded-md bg-transparent px-1 text-[13px] text-fog-300 hover:bg-line/6 focus:bg-ink-950" value={s.name}
-                  onChange={(e) => rename(s, e.target.value)} />
-                <button type="button" aria-label={`Delete ${s.name}`} className="absolute right-0 top-0 p-2.5 text-ink-500 hover:text-red-deep"
-                  onClick={() => {
-                    if (pending?.id === s.id) uiStore.set({ pendingSignature: null });
-                    setSaved(saved.filter((x) => x.id !== s.id));
-                    void attempt(() => deleteSignature(s.id));
-                  }}><Trash2 size={14} aria-hidden /></button>
+                {/* The bin sits beside the name, not on the picture: a tap meant to use a signature must not delete it. */}
+                <div className="mt-1 flex items-center">
+                  <input aria-label="Signature name" className="min-h-11 min-w-0 flex-1 rounded-md bg-transparent px-1 text-[13px] text-fog-300 hover:bg-line/6 focus:bg-ink-950" value={s.name}
+                    onChange={(e) => rename(s, e.target.value)} />
+                  <button type="button" aria-label={`Delete ${s.name}`} title={`Delete ${s.name}`} className="flex size-11 shrink-0 items-center justify-center rounded-lg text-fog-400 transition-colors hover:bg-line/6 hover:text-red-soft"
+                    onClick={() => {
+                      if (pending?.id === s.id) uiStore.set({ pendingSignature: null });
+                      setSaved(saved.filter((x) => x.id !== s.id));
+                      void attempt(() => deleteSignature(s.id));
+                    }}><Trash2 size={16} aria-hidden /></button>
+                </div>
               </li>
             ))}
           </ul>
@@ -96,7 +99,7 @@ function PlacedSignature({ sig }: { sig: SignaturePlacement }) {
           <Slider label="Bolder strokes" min={0} max={3} step={0.25} value={sig.strokeWidthPt} format={(v) => (v ? `+${v} pt` : 'As drawn')} onChange={(strokeWidthPt) => set({ strokeWidthPt }, 'width')} />
         </>
       )}
-      <DeleteSelected id={sig.id} />
+      <DeleteSelected id={sig.id} label="Remove from the page" />
     </div>
   );
 }
@@ -193,7 +196,7 @@ export function FormsPanel() {
                 </>
               )}
           <Toggle label="Required" hint="PDF readers ask for it before sending the form" checked={field.required ?? false} onChange={(required) => set({ required }, 'required')} />
-          <DeleteSelected id={field.id} />
+          <DeleteSelected id={field.id} label="Delete this field" />
         </div>
       )}
       <Hint>New fields stay fillable in any PDF reader. To lock them, choose Flatten when saving.</Hint>

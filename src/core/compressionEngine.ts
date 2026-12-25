@@ -2,7 +2,7 @@ import { decodePDFRawStream, PDFArray, PDFDict, PDFName, PDFNumber, PDFPageLeaf,
 import type { CompressionPreset } from '../types/pdf';
 import { disposeCanvas } from './canvasPool';
 import { clampCanvasSize, getProfile } from './deviceTier';
-import { grayToRgba, toGray } from './imageOps';
+import { grayToRgba, jpegOrientation, toGray } from './imageOps';
 import { canvasToBlob } from './pdfLoader';
 import { loadPdf, N, savePdf } from './pdfOps';
 import { multiply, type Matrix } from './coordinates';
@@ -25,6 +25,8 @@ export interface CompressionResult {
   improved: boolean;
   imagesTotal: number;
   imagesChanged: number;
+  /** Images that hold more pixels than this device can work on. They are in the file as they were. */
+  imagesTooLarge: number;
 }
 
 /** Never-Bloat guard: hands back the original unless the new file is really smaller. */
@@ -39,6 +41,7 @@ export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: Comp
   const doc = await loadPdf(original);
   let imagesTotal = 0;
   let imagesChanged = 0;
+  let imagesTooLarge = 0;
   if (level !== 'lossless') {
     const { dpi, quality } = PRESETS[level];
     job.detail('Measuring images');
@@ -46,7 +49,14 @@ export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: Comp
     imagesTotal = images.length;
     await job.each(images, async ([ref, size]) => {
       job.detail('Shrinking images');
-      if (await shrinkImage(doc.context, ref, size, dpi, quality, grayscale)) imagesChanged++;
+      const done = await shrinkImage(doc.context, ref, size, dpi, quality, grayscale).catch((err: unknown) => {
+        // The device ran out of memory for this one picture. The others can still shrink.
+        if (!(err instanceof RangeError)) throw err;
+        console.warn(err);
+        return 'too large' as const;
+      });
+      if (done === 'too large') imagesTooLarge++;
+      else if (done) imagesChanged++;
     });
   }
   job.detail('Packing');
@@ -54,7 +64,7 @@ export async function compressPdf(original: Uint8Array<ArrayBuffer>, level: Comp
   const { bytes, improved } = neverBloat(original, await savePdf(doc));
   return {
     bytes, improved, before: original.byteLength, after: bytes.byteLength,
-    imagesTotal, imagesChanged: improved ? imagesChanged : 0,
+    imagesTotal, imagesChanged: improved ? imagesChanged : 0, imagesTooLarge,
   };
 }
 
@@ -311,8 +321,30 @@ function decodeFlate(context: PDFContext, stream: PDFRawStream, w: number, h: nu
   return img;
 }
 
+/** How many times the device's canvas limit a packed image may hold and still be unpacked: 4 means 16 bytes of memory per canvas pixel. */
+const UNPACK_FACTOR = 4;
+
+/**
+ * The parts of a JPEG without its EXIF segments, when it carries a rotation tag. A PDF shows the picture as stored;
+ * the browser's decoder would obey the tag and hand back a turned picture.
+ */
+export function withoutExif(jpeg: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer>[] {
+  if (jpegOrientation(jpeg) === 1) return [jpeg];
+  const v = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
+  const parts = [jpeg.subarray(0, 2)];
+  let p = 2;
+  while (p + 4 <= jpeg.length && jpeg[p] === 0xff && jpeg[p + 1] !== 0xda) {
+    const end = p + 2 + v.getUint16(p + 2);
+    const exif = jpeg[p + 1] === 0xe1 && p + 8 <= jpeg.length && v.getUint32(p + 4) === 0x45786966;
+    if (!exif) parts.push(jpeg.subarray(p, end));
+    p = end;
+  }
+  parts.push(jpeg.subarray(p));
+  return parts;
+}
+
 /** Re-encodes one image if that makes it smaller, or if its colour has to go. */
-async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number; h: number }, dpi: number, quality: number, grayscale: boolean): Promise<boolean> {
+async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number; h: number }, dpi: number, quality: number, grayscale: boolean): Promise<boolean | 'too large'> {
   const stream = context.lookup(ref);
   if (!(stream instanceof PDFRawStream)) return false;
   const { dict } = stream;
@@ -327,8 +359,10 @@ async function shrinkImage(context: PDFContext, ref: PDFRef, shown: { w: number;
 
   let source: ImageBitmap | ImageData | null = null;
   if (filter === N('DCTDecode') && (comps === 1 || comps === 3)) {
-    source = await createImageBitmap(new Blob([stream.contents as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' })).catch(() => null);
+    source = await createImageBitmap(new Blob(withoutExif(stream.contents as Uint8Array<ArrayBuffer>), { type: 'image/jpeg' })).catch(() => null);
   } else if (filter === N('FlateDecode')) {
+    // Unpacked, this kind of image takes four bytes a pixel, all at once.
+    if (w * h > getProfile().maxCanvasPixels * UNPACK_FACTOR) return 'too large';
     source = decodeFlate(context, stream, w, h, comps);
   }
   if (!source) return false;

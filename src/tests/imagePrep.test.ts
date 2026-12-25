@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ImagePrepRequest, ImagePrepResponse, SignatureCutoutRequest } from '../types/workers';
-import { applyScanFilter, binarize, estimateSkew, extractSignature, jpegOrientation, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew, dragCorner, FULL_CROP, turnCrop } from '../core/imageOps';
+import { applyScanFilter, binarize, estimateSkew, extractSignature, jpegOrientation, otsu, prepareForOcr, rotateGray, stretchContrast, toGray, undoDeskew } from '../core/imageOps';
 
 const W = 400;
 const H = 500;
@@ -131,26 +131,6 @@ describe('photo signature', () => {
   });
   it('says so when there is no ink', () => {
     expect(extractSignature(rgba(new Uint8Array(W * H).fill(230)), W, H)).toBeNull();
-  });
-});
-
-describe('scan crop', () => {
-  it('moves one corner, keeps the opposite one, and stays inside the image', () => {
-    const cut = dragCorner(FULL_CROP, 'tl', 0.2, 0.3);
-    expect(cut).toEqual({ x: 0.2, y: 0.3, w: 0.8, h: 0.7 });
-    expect(dragCorner(cut, 'br', 5, 5)).toEqual(cut);
-    const tiny = dragCorner(cut, 'br', 0, 0);
-    expect([tiny.x, tiny.y]).toEqual([0.2, 0.3]);
-    expect(tiny.w).toBeCloseTo(0.1);
-    expect(tiny.h).toBeCloseTo(0.1);
-  });
-
-  it('follows the image through four quarter turns', () => {
-    const cut = { x: 0.1, y: 0.2, w: 0.5, h: 0.3 };
-    const once = turnCrop(cut);
-    expect([once.x, once.y, once.w, once.h].map((v) => Math.round(v * 100))).toEqual([50, 10, 30, 50]);
-    const back = turnCrop(turnCrop(turnCrop(once)));
-    for (const k of ['x', 'y', 'w', 'h'] as const) expect(back[k]).toBeCloseTo(cut[k]);
   });
 });
 

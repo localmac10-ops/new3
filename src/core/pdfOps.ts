@@ -1,6 +1,6 @@
 import {
-  PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf, PDFPageTree, PDFRef,
-  PDFStream, PDFString, type PDFContext, type PDFObject,
+  decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFPageLeaf, PDFPageTree, PDFRef,
+  PDFStream, PDFString, type PDFContext, type PDFObject, type PDFRawStream,
 } from 'pdf-lib';
 
 export const N = (s: string) => PDFName.of(s);
@@ -46,6 +46,71 @@ export function collectGarbage(context: PDFContext): number {
   return removed;
 }
 
+/* ---------- Pictures and fonts shared between pages ---------- */
+
+/** Drawing instructions stored in a way that cannot be unpacked here. */
+export class UnreadableDrawing extends Error {}
+
+/** The dictionaries of a resource dictionary, one per kind: /XObject, /Font, /Pattern and so on. */
+export function resourceKinds(context: PDFContext, resources: PDFDict | undefined): PDFDict[] {
+  return (resources?.values() ?? []).map((v) => context.lookup(v)).filter((v): v is PDFDict => v instanceof PDFDict);
+}
+
+/** Adds every name that the drawing instructions in `stream` mention. More than it uses is fine, fewer is not. */
+function namesIn(context: PDFContext, stream: PDFObject | undefined, into: Set<string>): void {
+  const s = context.lookup(stream);
+  if (s instanceof PDFArray) return s.asArray().forEach((part) => namesIn(context, part, into));
+  if (!s) return;
+  let code: string;
+  try {
+    code = new TextDecoder('latin1').decode(decodePDFRawStream(s as PDFRawStream).decode());
+  } catch {
+    throw new UnreadableDrawing();
+  }
+  for (const m of code.matchAll(/\/([^\s/[\]<>(){}%]*)/g)) into.add(PDFName.of(m[1]).decodeText());
+}
+
+/**
+ * Some programs (FPDF, TCPDF) write one resource dictionary for the whole file: every page then points at the
+ * pictures of every other page. The pictures and fonts of a page that is taken out would stay in the file through
+ * its neighbours. This takes out of the dictionaries in `kinds` whatever no remaining page or drawing mentions.
+ * `stays` says which pages still draw with them. Throws UnreadableDrawing, with nothing changed, if it cannot tell.
+ */
+export function dropUnusedResources(doc: PDFDocument, kinds: Set<PDFDict>, stays: (pageIndex: number) => boolean = () => true): void {
+  const { catalog, context } = doc;
+  collectGarbage(context);
+  // Form fields name their fonts in a string, where the search below cannot see them.
+  for (const kind of resourceKinds(context, catalog.lookupMaybe(N('AcroForm'), PDFDict)?.lookupMaybe(N('DR'), PDFDict))) kinds.delete(kind);
+  const users: { resources: PDFDict | undefined; code: PDFObject[] }[] = [];
+  doc.getPages().forEach((page, i) => {
+    if (stays(i)) users.push({ resources: page.node.Resources(), code: [page.node.get(N('Contents'))].filter((c) => !!c) as PDFObject[] });
+  });
+  for (const [, o] of context.enumerateIndirectObjects()) {
+    if (o instanceof PDFStream && (o.dict.get(N('Subtype')) === N('Form') || o.dict.has(N('Resources')))) {
+      users.push({ resources: o.dict.lookupMaybe(N('Resources'), PDFDict), code: [o] });
+    } else if (o instanceof PDFDict && o.get(N('Subtype')) === N('Type3')) {
+      users.push({ resources: o.lookupMaybe(N('Resources'), PDFDict), code: o.lookupMaybe(N('CharProcs'), PDFDict)?.values() ?? [] });
+    }
+  }
+  const used = new Map([...kinds].map((kind) => [kind, new Set<string>()]));
+  // A drawing without resources of its own borrows those of whichever page shows it.
+  const anywhere = new Set<string>();
+  for (const user of users) {
+    const own = resourceKinds(context, user.resources).filter((kind) => kinds.has(kind));
+    if (user.resources && !own.length) continue;
+    const names = user.resources ? new Set<string>() : anywhere;
+    for (const code of user.code) namesIn(context, code, names);
+    for (const kind of own) for (const name of names) used.get(kind)?.add(name);
+  }
+  for (const [kind, names] of used) {
+    for (const key of kind.keys()) {
+      const name = key.decodeText();
+      // /DefaultRGB and its kin apply without being mentioned.
+      if (!names.has(name) && !anywhere.has(name) && !name.startsWith('Default')) kind.delete(key);
+    }
+  }
+}
+
 const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 
 /**
@@ -55,6 +120,14 @@ const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 export function setPageOrder(doc: PDFDocument, leaves: PDFRef[], hasRemovedPages: boolean): void {
   const { context, catalog } = doc;
   const nodes = leaves.map((ref) => context.lookup(ref) as PDFPageLeaf);
+  // Pictures that a page leaving the file shares with one that stays, or that a page brought in from another
+  // file shares with pages left behind there, must not come along. Collected now, while every page can be read.
+  const before = new Map(doc.getPages().map((p) => [p.ref, p.node]));
+  const maybeShared = new Set<PDFDict>();
+  for (const [ref, node] of before) if (!leaves.includes(ref)) for (const kind of resourceKinds(context, node.Resources())) maybeShared.add(kind);
+  leaves.forEach((ref, i) => {
+    if (!before.has(ref)) for (const kind of resourceKinds(context, nodes[i].Resources())) maybeShared.add(kind);
+  });
   for (const node of nodes) {
     for (const key of INHERITED) {
       const value = node.getInheritableAttribute(N(key));
@@ -82,6 +155,16 @@ export function setPageOrder(doc: PDFDocument, leaves: PDFRef[], hasRemovedPages
   }
   // pdf-lib caches the page list.
   (doc as unknown as { pageCache: { invalidate(): void } }).pageCache.invalidate();
+  if (maybeShared.size) {
+    try {
+      dropUnusedResources(doc, maybeShared);
+    } catch (err) {
+      // A neighbour's drawing cannot be read, so nobody can tell which pictures it needs. The pages are still out;
+      // their pictures stay in the file rather than risk a page that stayed.
+      if (!(err instanceof UnreadableDrawing)) throw err;
+      console.warn('Shared pictures of removed pages were kept: a page that uses the same list cannot be read.');
+    }
+  }
 }
 
 export function forEachAnnot(page: PDFPageLeaf, fn: (annot: PDFDict, ref: PDFRef | null, index: number) => void): void {

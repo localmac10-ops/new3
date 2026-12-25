@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Exports on their way to the share sheet. -->
+    <cache-path name="outgoing" path="outgoing/" />
+    <!-- Where Capacitor has the camera app put a photo for a file input. -->
+    <external-files-path name="captures" path="Pictures/" />
+</paths>

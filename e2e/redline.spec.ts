@@ -31,7 +31,7 @@ test('works in airplane mode: start, open, edit, save, self-test', async ({ page
   const out = await readPdf(await savePdf(page));
   expect(out.pages[2].text).toContain('CONFIDENTIAL');
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Verify offline readiness' }).click();
+  await page.getByRole('button', { name: 'Check offline use' }).click();
   const results = page.getByTestId('self-test').locator('li');
   await expect(results).toHaveCount(4);
   await expect(results.nth(0)).toHaveAttribute('data-ok', 'true');
@@ -66,7 +66,7 @@ test('settings switch the hardware tier and show live memory', async ({ page }) 
   await page.getByRole('button', { name: 'Settings' }).click();
   const hud = page.getByTestId('memory-hud');
   await expect(hud).toHaveCount(0);
-  await page.getByText('Live memory strip', { exact: true }).click();
+  await page.getByText('Show memory use', { exact: true }).click();
   await page.getByRole('radio', { name: 'Full' }).click();
   await expect(hud).toContainText(/Pages[1-5]\/5/);
   await page.getByRole('radio', { name: 'Eco Mode' }).click();
@@ -293,7 +293,7 @@ test('an update cut short leaves the stored version whole, and takes over once i
   expect((await readPdf(await savePdf(page))).pages[2].text).toContain('CONFIDENTIAL');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Verify offline readiness' }).click();
+  await page.getByRole('button', { name: 'Check offline use' }).click();
   await expect(page.getByTestId('self-test').locator('li').first()).toHaveAttribute('data-ok', 'true');
 
   // Back online the download finishes, and only then the new release is the stored one.
@@ -309,7 +309,7 @@ test('an update cut short leaves the stored version whole, and takes over once i
   await expect(status).toContainText('Offline Mode');
   await expect(mark).toHaveCount(1);
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Verify offline readiness' }).click();
+  await page.getByRole('button', { name: 'Check offline use' }).click();
   await expect(page.getByTestId('self-test').locator('li').first()).toHaveAttribute('data-ok', 'true');
   await context.unrouteAll({ behavior: 'ignoreErrors' });
 });
@@ -1531,7 +1531,7 @@ test('the compress result shows above the dock with two plain choices, and Save 
   expect(bytes((await save.textContent())!)).toBeCloseTo(source.buffer.length, -5);
 
   // One tap switches: the document becomes the smaller version, and that is what is written.
-  await offer.getByRole('button', { name: 'Save the smaller version instead' }).click();
+  await offer.getByRole('button', { name: 'Use the smaller version' }).click();
   await expect(dialog.getByTestId('smaller-used')).toContainText('The smaller version is now the open document');
   await expect(offer).toHaveCount(0);
   await expect(save).toBeEnabled();

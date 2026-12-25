@@ -14,7 +14,7 @@ import type { CompressionResult } from '../core/compressionEngine';
 import type { OcrOptions, OcrOutcome } from '../core/ocrEngine';
 import type { PaperSize } from '../core/cameraScanEngine';
 import { getProfile } from '../core/deviceTier';
-import { CHUNK_BYTES, isNative, saveNative, shareNative, type EachChunk } from '../core/native';
+import { CHUNK_BYTES, isNative, printPdf, saveNative, shareNative, type EachChunk } from '../core/native';
 
 export const readSource = (s: SourceMeta) => getBytes(s.blobKey);
 
@@ -377,6 +377,24 @@ export async function shareBlob(blob: Blob, name: string): Promise<boolean> {
     toast('Sharing did not work here, so the file was downloaded instead.');
     return true;
   }
+}
+
+/**
+ * Android app: opens the system print dialog for a PDF. True once the dialog is open; what the printer does then is not known here.
+ * A phone that cannot print says so in its own sentence, which is shown as it is.
+ */
+export async function printBlob(blob: Blob, name: string, pages?: number): Promise<boolean> {
+  const opened = await handOver(async () => {
+    try {
+      await copied(blob, (each) => printPdf(blob, name, each, pages));
+      return true;
+    } catch (err) {
+      if (isAbort(err)) throw err;
+      console.warn(err);
+      throw new Error(shellSaid(err) || `${name} could not be printed. Try again, or share it to a printer app instead.`);
+    }
+  });
+  return opened ?? false;
 }
 
 /* ---------- Crash recovery ---------- */

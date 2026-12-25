@@ -22,7 +22,7 @@ export default function SettingsModal() {
       <Storage />
       <section className="border-t border-line/6 pt-4">
         <Hint>
-          Redline has no server, account or analytics. {isNative() ? 'The app' : 'The browser'} is told to block every other address, so files cannot be sent anywhere.
+          Redline has no server, no account and no tracking. {isNative() ? 'The app' : 'The browser'} is told to block every other address, so files cannot be sent anywhere.
           Built on pdf.js, pdf-lib, Tesseract.js and the Noto fonts.
         </Hint>
       </section>
@@ -38,14 +38,17 @@ const Row = ({ label, value }: { label: string; value: string }) => (
 
 function Performance() {
   const p = useProfile();
-  const memory = p.deviceMemoryGb === null ? 'memory not reported' : `${p.deviceMemoryGb} GB memory`;
+  const memory = p.deviceMemoryGb === null ? 'memory size not reported' : `${p.deviceMemoryGb} GB of memory`;
   return (
     <section>
       <Title>Performance</Title>
       <Segmented<TierOverride> label="Performance mode" value={p.override} onChange={setTierOverride}
         options={[{ value: 'auto', label: 'Automatic' }, { value: 'eco', label: 'Eco Mode' }, { value: 'standard', label: 'Full' }]} />
       <p className="mt-2 text-[13px] leading-relaxed text-fog-400">
-        {p.tier === 'eco' ? 'Eco Mode is on: fewer live pages, lighter graphics.' : 'Full quality is on.'} This device has {p.cpuCores} cores, {memory}.
+        {p.tier === 'eco'
+          ? 'Eco Mode is on: it draws fewer pages at a time and skips some effects, to save memory.'
+          : 'Full is on: it draws more pages at a time, with every effect.'}
+        {' '}This device: {p.cpuCores} processor core{p.cpuCores === 1 ? '' : 's'}, {memory}.
       </p>
     </section>
   );
@@ -60,7 +63,7 @@ function Appearance() {
     <section className="space-y-3">
       <Title>Appearance</Title>
       <Segmented<Theme> label="Theme" value={theme} onChange={(t) => setPrefs({ theme: t })} options={THEMES} />
-      <Toggle label="Live memory strip" hint="Pages drawn, pixels, tier and storage, under the top bar" checked={hud} onChange={(on) => setPrefs({ hud: on })} />
+      <Toggle label="Show memory use" hint="Live numbers under the top bar: pages drawn, memory, storage" checked={hud} onChange={(on) => setPrefs({ hud: on })} />
     </section>
   );
 }
@@ -90,11 +93,16 @@ function Offline() {
   return (
     <section>
       <Title>Offline use</Title>
-      <p className="mb-3 text-[13px] leading-relaxed text-fog-300">
-        Status: <b className="text-fog-100">{status}</b>
-        {/* The status is about the app. OCR in a browser is an extra download, which the status does not count. */}
-        {!native && <span className="block text-fog-400">Redline itself needs no connection. OCR needs one until its optional pack is on this device.</span>}
-      </p>
+      {/* The Android app has every file in its package: there is no status that could be anything else, and nothing to wait for. */}
+      {native ? (
+        <p className="mb-3 text-[13px] leading-relaxed text-fog-300">Redline works without internet. Everything it needs is inside the app.</p>
+      ) : (
+        <p className="mb-3 text-[13px] leading-relaxed text-fog-300">
+          Status: <b className="text-fog-100">{status}</b>
+          {/* The status is about the app. OCR in a browser is an extra download, which the status does not count. */}
+          <span className="block text-fog-400">Redline itself needs no connection. OCR needs one until its optional pack is on this device.</span>
+        </p>
+      )}
       {checks && (
         <ul className="mb-3 space-y-2 rounded-xl bg-ink-950 p-4 ring-1 ring-inset ring-line/6" data-testid="self-test">
           {checks.map((c) => (
@@ -108,7 +116,7 @@ function Offline() {
         </ul>
       )}
       <div className="grid gap-2 md:grid-cols-2">
-        <Button icon={PlayCircle} disabled={busy} onClick={() => void guard(test)}>Verify offline readiness</Button>
+        <Button icon={PlayCircle} disabled={busy} onClick={() => void guard(test)}>{native ? 'Check the app' : 'Check offline use'}</Button>
         {/* The Android app has the OCR files in its package: there is nothing to get. */}
         {!native && <Button icon={Download} disabled={busy} onClick={() => void guard(async () => {
           // The engine files are kept by the offline helper. Without it, a download would be gone on the next visit.

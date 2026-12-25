@@ -6,7 +6,7 @@ import { drawImage, expect, letterPdf, numbered, openApp, pdf, readPdf, test, to
 
 /*
  * The Android app, without Android: a stand-in for the global that the app shell injects.
- * It follows the RedlineFiles contract in memory and keeps what was "saved" and "shared" for the test to read.
+ * It follows the RedlineFiles contract in memory and keeps what was "saved", "shared" and "printed" for the test to read.
  */
 
 const CHUNK_BYTES = 768 * 1024;
@@ -22,6 +22,8 @@ interface AppState {
   calls: string[];
   saved: HandedOver[];
   shared: HandedOver[];
+  /** What Android's print dialog was opened for, with the page count the page gave. */
+  printed: (HandedOver & { pages?: number })[];
   discarded: string[];
   released: string[];
   /** What the page asked the status bar icons to be, in order. */
@@ -58,6 +60,10 @@ interface AppSetup {
   /** False: no app on the device takes the file. */
   share?: boolean;
   failWrite?: boolean;
+  /** Each `write` takes this long, like a slow phone with a large file. */
+  writeDelayMs?: number;
+  /** `print` rejects with this sentence, until `phone({ printFails: null })`. */
+  printFails?: string;
   /** False: Android refuses the camera. */
   camera?: boolean;
   /** Files another app handed over before the page started. */
@@ -90,6 +96,9 @@ const NO_ACCESS = 'Redline has not been allowed to see the files on this phone.'
 const NOT_LISTED = 'This PDF is not in the list. Refresh the list and pick it again.';
 const GONE = 'This file is no longer on the phone. Refresh the list to see what is there now.';
 const TOO_SLOW = 'This file took too long to copy, so it was not opened. Try again.';
+const NO_PRINTING = 'This phone has no print service. Share the file to a printer app instead.';
+const NOT_A_PDF = 'Only PDF files can be printed.';
+const NO_SUCH_FILE = 'There is no file in progress with this id.';
 /** OPEN_ANSWERS_WITHIN_MS in the plugin: a copy that is not done by then is given up, and no file arrives later. */
 const OPEN_ANSWERS_WITHIN_MS = 100_000;
 
@@ -99,14 +108,15 @@ interface FakeApp {
   /** The hardware Back button. False when the page holds nothing open, so the system would leave the app. */
   back(): boolean;
   /** What the user does in Android's settings, or what lands in the phone's storage, while the app is in the background. */
-  phone(change: { filesAllowed?: boolean; pdfs?: PhonePdf[]; listFails?: string | null }): void;
+  phone(change: { filesAllowed?: boolean; pdfs?: PhonePdf[]; listFails?: string | null; printFails?: string | null }): void;
 }
 
 const incoming = (file: Upload): IncomingFile => ({ name: file.name, mime: file.mimeType, base64: file.buffer.toString('base64') });
 
 async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
-  await page.addInitScript(({ o, says }: { o: AppSetup; says: { noAccess: string; notListed: string; gone: string; tooSlow: string; answersWithin: number } }) => {
-    const state: AppState = { calls: [], saved: [], shared: [], discarded: [], released: [], bars: [], layers: [], capturesCleared: 0, device: [] };
+  await page.addInitScript(({ o, says }: { o: AppSetup; says: { noAccess: string; notListed: string; gone: string; tooSlow: string; answersWithin: number; notAPdf: string; noSuchFile: string } }) => {
+    const state: AppState = { calls: [], saved: [], shared: [], printed: [], discarded: [], released: [], bars: [], layers: [], capturesCleared: 0, device: [] };
+    let printFails = o.printFails ?? null;
     const outgoing = new Map<string, HandedOver>();
     const urls = new Map<string, string>();
     let waiting: { name: string; mime: string; path: string; size: number }[] = [];
@@ -118,7 +128,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
       waiting.push({ name: f.name, mime: f.mime, path, size: bytes.length });
     };
     (o.incoming ?? []).forEach(queue);
-    const plugin: Record<string, (p: { id: string; name: string; mime: string; data: string; path: string }) => unknown> = {
+    const plugin: Record<string, (p: { id: string; name: string; mime: string; data: string; path: string; pages?: number }) => unknown> = {
       begin: ({ name, mime }) => {
         outgoing.clear(); // older outgoing files are deleted first
         const id = `out-${++count}`;
@@ -129,7 +139,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         const file = outgoing.get(id);
         if (!file || o.failWrite) throw new Error('write failed: ENOSPC (No space left on device)');
         file.chunks.push(data);
-        return {};
+        return o.writeDelayMs ? later(o.writeDelayMs).then(() => ({})) : {};
       },
       save: ({ id }) => {
         const file = outgoing.get(id);
@@ -145,6 +155,17 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         if (o.share === false) return { shared: false };
         state.shared.push(file);
         return { shared: true };
+      },
+      print: ({ id, pages }) => {
+        const file = outgoing.get(id);
+        if (!file) throw new Error(says.noSuchFile);
+        // Only a file that was handed over as a PDF and starts like one reaches the print dialog.
+        const head = atob((file.chunks[0] ?? '').slice(0, 1368));
+        if (file.mime !== 'application/pdf' || !head.includes('%PDF-')) throw new Error(says.notAPdf);
+        if (printFails) throw new Error(printFails);
+        // The dialog is open. The file stays in the cache until the dialog is done with it.
+        state.printed.push({ ...file, pages });
+        return { opened: true };
       },
       discard: ({ id }) => {
         state.discarded.push(id);
@@ -229,6 +250,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         if (change.filesAllowed !== undefined) filesAllowed = change.filesAllowed;
         if (change.pdfs) pdfs = change.pdfs;
         if (change.listFails !== undefined) listFails = change.listFails;
+        if (change.printFails !== undefined) printFails = change.printFails;
       },
     };
     Object.assign(window, {
@@ -245,7 +267,7 @@ async function installApp(page: Page, setup: AppSetup = {}): Promise<void> {
         },
       },
     });
-  }, { o: setup, says: { noAccess: NO_ACCESS, notListed: NOT_LISTED, gone: GONE, tooSlow: TOO_SLOW, answersWithin: OPEN_ANSWERS_WITHIN_MS } });
+  }, { o: setup, says: { noAccess: NO_ACCESS, notListed: NOT_LISTED, gone: GONE, tooSlow: TOO_SLOW, answersWithin: OPEN_ANSWERS_WITHIN_MS, notAPdf: NOT_A_PDF, noSuchFile: NO_SUCH_FILE } });
 }
 
 const appState = (page: Page) => page.evaluate(() => (window as unknown as { __app: FakeApp }).__app.state);
@@ -443,16 +465,18 @@ test('the app needs no service worker and proves that its files are in place', a
   const asked: string[] = [];
   page.on('request', (r) => asked.push(new URL(r.url()).pathname));
   await openApp(page);
-  await expect(page.getByTestId('pwa-status')).toHaveText('Offline Ready');
+  // Every file is in the app: there is no "ready" to wait for and no other mode, so the app says one thing.
+  await expect(page.getByTestId('pwa-status')).toHaveText('Works offline');
   await expect(page.getByLabel('Privacy')).toContainText('This app is blocked from contacting any other address.');
   await expect(page.getByRole('button', { name: 'Install App' })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await expect(settings.getByText('Status: Offline Ready')).toBeVisible();
+  await expect(settings.getByText('Redline works without internet. Everything it needs is inside the app.')).toBeVisible();
+  await expect(settings.getByText(/Status:|Offline Ready/)).toHaveCount(0);
   await expect(settings.getByRole('button', { name: /Get OCR pack/ })).toHaveCount(0);
   await expect(settings.getByRole('button', { name: 'Install App' })).toHaveCount(0);
-  await settings.getByRole('button', { name: 'Verify offline readiness' }).click();
+  await settings.getByRole('button', { name: 'Check the app' }).click();
   const results = page.getByTestId('self-test').locator('li');
   await expect(results).toHaveCount(4, { timeout: 90_000 });
   await expect(results).toHaveText([/App files in place.*Read all \d+ files from the app\./, /Documents can be saved/, /PDF engine works/, /OCR works.*Started the engine with Hindi and English\./]);
@@ -602,9 +626,8 @@ test('nothing is asked at start; the button asks Android, and the list appears n
   await openApp(page);
   const card = phonePdfs(page);
   // What the user is told before Android's screen says the same in its own words: this is access to all files, and what it is used for.
-  await expect(card).toContainText('Android only allows this with access to all files on the phone, and will ask you for it.');
-  await expect(card).toContainText('Redline uses it to find the PDFs and to read the one you open.');
-  await expect(card).toContainText('It changes no file, and nothing leaves the phone.');
+  await expect(card).toContainText('To show them, Android only offers access to all files.');
+  await expect(card).toContainText('Redline only reads: it changes no file, and nothing leaves the phone.');
   await expect(showButton(page)).toBeVisible();
   // Looking is not asking: Android showed no screen and no file was listed.
   expect(await deviceCalls(page)).toEqual(['filesAccess']);
@@ -868,4 +891,143 @@ test('a long name written right to left keeps its beginning and its ending, like
   await expect(rows.nth(0)).toContainText('.pdf');
   for (const row of await rows.all()) expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+/* ---------- Printing ---------- */
+
+/** Larger than the size from which a hand-over shows its progress: an attachment of random bytes, which does not compress. */
+async function bulkyPdf(): Promise<Upload> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  doc.addPage([595, 842]).drawText('Bulky', { x: 80, y: 500, size: 90, font });
+  await doc.attach(randomBytes(4_200_000), 'noise.bin', { mimeType: 'application/octet-stream' });
+  return pdf('bulky.pdf', await doc.save());
+}
+
+const withoutIncoming = (state: AppState) => state.calls.filter((c) => c !== 'takeIncoming');
+
+test('the app prints through Android\'s print dialog, with the very bytes that Save writes', async ({ page }) => {
+  await installApp(page);
+  let downloads = 0;
+  page.on('download', () => downloads++);
+  await openApp(page, await numbered('book.pdf', ['P1', 'P2', 'P3']));
+  // An edit, so the file is one that Redline built and not the one that was opened.
+  await tool(page, 'Stamp');
+  await page.getByText('Watermark', { exact: true }).click();
+  const { dialog, save } = await openSaveDialog(page);
+  await dialog.getByRole('button', { name: 'Print', exact: true }).click();
+  await expect.poll(async () => (await appState(page)).calls.at(-1)).toBe('print');
+
+  let state = await appState(page);
+  expect(withoutIncoming(state)).toEqual(['begin', 'write', 'print']);
+  expect(state.printed).toHaveLength(1);
+  expect([state.printed[0].name, state.printed[0].mime, state.printed[0].pages]).toEqual(['book.pdf', 'application/pdf', 3]);
+  const printed = bytesOf(state.printed[0]);
+  const out = await readPdf(printed);
+  expect(out.pages).toHaveLength(3);
+  expect(out.pages[2].text).toContain('CONFIDENTIAL');
+  // The dialog only opened. Whether paper came out is not known here, so nothing claims the file was saved, and nothing is thrown away.
+  await expect(page.getByText(/^Saved/)).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  expect(state.discarded).toEqual([]);
+  expect(state.saved).toEqual([]);
+
+  await save.click();
+  await expect(page.getByText('Saved as book.pdf')).toBeVisible();
+  state = await appState(page);
+  expect(bytesOf(state.saved[0]).equals(printed)).toBe(true);
+  expect(downloads).toBe(0);
+});
+
+test('a phone that cannot print says so in Android\'s own words, and the dialog stays usable', async ({ page }) => {
+  await installApp(page, { printFails: NO_PRINTING });
+  await openApp(page, await letterPdf());
+  const { dialog, save } = await openSaveDialog(page);
+  const print = dialog.getByRole('button', { name: 'Print', exact: true });
+  await print.click();
+  await expect(page.getByRole('alert')).toHaveText(NO_PRINTING);
+  let state = await appState(page);
+  // The file that was handed over for nothing is thrown away.
+  expect(withoutIncoming(state)).toEqual(['begin', 'write', 'print', 'discard']);
+  expect(state.printed).toEqual([]);
+  await expect(dialog).toBeVisible();
+  await expect(print).toBeEnabled();
+  await expect(save).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Share' })).toBeEnabled();
+
+  // The other ways out still work, and so does Print once the phone can.
+  await page.evaluate(() => (window as unknown as { __app: FakeApp }).__app.phone({ printFails: null }));
+  await print.click();
+  await expect.poll(async () => (await appState(page)).printed).toHaveLength(1);
+  await save.click();
+  await expect(page.getByText('Saved as agreement.pdf')).toBeVisible();
+  state = await appState(page);
+  expect(bytesOf(state.saved[0]).equals(bytesOf(state.printed[0]))).toBe(true);
+});
+
+test('Cancel while a large file is on its way to the print dialog prints nothing', async ({ page }) => {
+  await installApp(page, { writeDelayMs: 400 });
+  const file = await bulkyPdf();
+  const chunks = Math.ceil(file.buffer.length / CHUNK_BYTES);
+  expect(chunks).toBeGreaterThan(4);
+  await openApp(page, file);
+  const { dialog } = await openSaveDialog(page);
+  const print = dialog.getByRole('button', { name: 'Print', exact: true });
+  await print.click();
+  // The same progress as for Save and Share, counted in the pieces that really went over.
+  const job = page.getByTestId('job');
+  await expect(job).toContainText('Getting the file ready');
+  await expect(job.getByRole('progressbar')).toHaveAttribute('aria-valuemax', String(chunks));
+  await job.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByText('Cancelled.')).toBeVisible();
+  await expect(job).toHaveCount(0);
+  await expect.poll(async () => (await appState(page)).discarded).toHaveLength(1);
+  let state = await appState(page);
+  expect(state.calls).not.toContain('print');
+  expect(state.calls.filter((c) => c === 'write').length).toBeLessThan(chunks);
+  expect(state.printed).toEqual([]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Nothing is left half done: the next tap starts over and goes through.
+  await expect(dialog).toBeVisible();
+  await expect(print).toBeEnabled();
+  await print.click();
+  await expect.poll(async () => (await appState(page)).printed, { timeout: 20_000 }).toHaveLength(1);
+  state = await appState(page);
+  expect(state.calls.filter((c) => c === 'begin')).toHaveLength(2);
+  expect(state.printed[0].chunks).toHaveLength(chunks);
+  expect(bytesOf(state.printed[0]).equals(file.buffer)).toBe(true);
+});
+
+test('a second print works after the first, and a double tap opens one print dialog', async ({ page }) => {
+  await installApp(page);
+  await openApp(page, await letterPdf());
+  const { dialog } = await openSaveDialog(page);
+  const print = dialog.getByRole('button', { name: 'Print', exact: true });
+  await print.evaluate((button: HTMLElement) => {
+    button.click();
+    button.click();
+  });
+  await expect.poll(async () => (await appState(page)).printed).toHaveLength(1);
+  await expect(print).toBeEnabled();
+  expect(withoutIncoming(await appState(page))).toEqual(['begin', 'write', 'print']);
+
+  await print.click();
+  await expect.poll(async () => (await appState(page)).printed).toHaveLength(2);
+  const state = await appState(page);
+  // Each print is a hand-over of its own, and both carry the whole document.
+  expect(withoutIncoming(state)).toEqual(['begin', 'write', 'print', 'begin', 'write', 'print']);
+  expect(state.discarded).toEqual([]);
+  expect(bytesOf(state.printed[1]).equals(bytesOf(state.printed[0]))).toBe(true);
+  expect(state.printed.map((f) => f.pages)).toEqual([3, 3]);
+  expect((await readPdf(bytesOf(state.printed[1]))).pages).toHaveLength(3);
+});
+
+test('a plain browser offers no Print button', async ({ page }) => {
+  await openApp(page, await letterPdf());
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Save PDF' });
+  await expect(dialog.getByRole('button', { name: /^Download, / })).toBeEnabled();
+  await expect(dialog.getByRole('button', { name: 'Print' })).toHaveCount(0);
 });

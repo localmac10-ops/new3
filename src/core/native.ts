@@ -85,7 +85,7 @@ const inTurn: EachChunk = async (starts, step) => {
 };
 
 /** Copies the file to the app's side chunk by chunk, so a large file is never held twice in memory, then finishes it. */
-function send<T>(blob: Blob, name: string, finish: 'save' | 'share', each: EachChunk = inTurn): Promise<T> {
+function send<T>(blob: Blob, name: string, finish: 'save' | 'share' | 'print', each: EachChunk = inTurn, more: object = {}): Promise<T> {
   return oneAtATime(async () => {
     // The system pickers want a bare type, without "; charset=…".
     const mime = blob.type.split(';')[0].trim() || 'application/octet-stream';
@@ -97,7 +97,7 @@ function send<T>(blob: Blob, name: string, finish: 'save' | 'share', each: EachC
         await call('write', { id, data: toBase64(chunk) });
       });
       // The save picker stays open for as long as the user likes.
-      return await call<T>(finish, { id }, finish === 'save');
+      return await call<T>(finish, { id, ...more }, finish === 'save');
     } catch (err) {
       // The first error is the one worth reporting.
       await call('discard', { id }).catch(() => undefined);
@@ -115,6 +115,15 @@ export async function saveNative(blob: Blob, name: string, each?: EachChunk): Pr
 /** Opens the system share sheet. False when no app on the device can take the file. */
 export async function shareNative(blob: Blob, name: string, each?: EachChunk): Promise<boolean> {
   return (await send<{ shared: boolean }>(blob, name, 'share', each)).shared === true;
+}
+
+/**
+ * Opens Android's print dialog for a PDF. Settles when the dialog is open, not when the paper is out.
+ * Fails with a sentence for the user when the phone cannot print or the file is not a PDF.
+ * `pages` is the number of pages in the file, when the caller knows it: the dialog shows it before it has read the file.
+ */
+export async function printPdf(blob: Blob, name: string, each?: EachChunk, pages?: number): Promise<void> {
+  await send(blob, name, 'print', each, Number.isInteger(pages) && pages! > 0 ? { pages } : {});
 }
 
 async function readIncoming(cap: CapacitorBridge, file: IncomingFile): Promise<File> {

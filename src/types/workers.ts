@@ -64,6 +64,18 @@ export type PageFindRequest = Pick<SignatureCutoutRequest, 'id' | 'width' | 'hei
 /** `quad` is null when no sheet stands out. */
 export type PageFindResponse = { id: string; ok: true; quad: Quad | null };
 
+/** A camera frame handed over as it is. The worker reads the pixels itself, so the page that shows the camera does none of that work. */
+type Frame = Pick<PageFindRequest, 'id'> & { frame: VideoFrame };
+/** Looks for a sheet of paper in a camera frame, on a copy `side` pixels long. Answered like FIND_PAGE. */
+export type FrameFindRequest = Frame & { op: 'FIND_PAGE_IN_FRAME'; side: number };
+/**
+ * Turns a camera frame, drawn `width` by `height` pixels, into a page: looks for the sheet on a copy `side` pixels long,
+ * cuts it out, pulls it straight and filters it. The result holds at most `maxPixels` pixels.
+ */
+export type FrameScanRequest = Frame & Pick<ScanWarpRequest, 'width' | 'height' | 'filter'> & { op: 'SCAN_FRAME'; side: number; maxPixels: number };
+/** `original` is the whole frame as a JPEG and `result` the finished page. They are the same picture when nothing was cut or filtered. `quad` is null when no sheet stands out. */
+export type FrameScanResponse = { id: string; ok: true; original: Blob; result: Blob; quad: Quad | null };
+
 /** One language model. */
 export type OcrLang = 'eng' | 'hin';
 

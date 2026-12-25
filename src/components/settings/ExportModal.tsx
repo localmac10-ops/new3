@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Download, EyeOff, Minimize2, RotateCw, Share2 } from 'lucide-react';
+import { Check, Download, EyeOff, Minimize2, Printer, RotateCw, Share2 } from 'lucide-react';
 import { docStore, useDoc } from '../../store/documentStore';
-import { canShare, countMarks, downloadBlob, exportDocument, shareBlob, useCompressed as applyCompressed } from '../../store/session';
+import { canShare, countMarks, downloadBlob, exportDocument, printBlob, shareBlob, useCompressed as applyCompressed } from '../../store/session';
 import { compressStore, freshCopy, useCompress } from '../../store/compressStore';
 import { isNative } from '../../core/native';
+import { livePages } from '../../core/docContent';
 import { hasFillableFields } from '../../core/pdfLoader';
 import { setTool, uiStore } from '../../store/uiStore';
 import { Button, formatBytes, Hint, inputClass, Labeled, Modal, Segmented, Toggle } from '../ui';
+
+/** Last in the footer whatever stands beside it: full width on a phone, the widest button of one row on a wide screen. */
+const MAIN_ACTION = 'order-last basis-full whitespace-nowrap md:basis-0 md:flex-[2]';
 
 export default function ExportModal() {
   const content = useDoc((s) => s.content);
@@ -88,18 +92,23 @@ export default function ExportModal() {
   };
   return (
     <Modal title="Save PDF" onClose={close} footer={
-      <>
+      // On a phone the main button has a row of its own, so its words and the size stay on one line. Other actions share the row above it.
+      <div className="flex w-full flex-wrap gap-2">
         {blob && canShare(blob, fileName) && (
           <Button icon={Share2} className="flex-1" disabled={busy} onClick={() => void deliver(shareBlob, undefined, !isNative())}>Share</Button>
         )}
+        {/* Android's print dialog reports that it opened, not that paper came out, so printing does not count as saved either. */}
+        {blob && isNative() && (
+          <Button icon={Printer} className="flex-1" disabled={busy} onClick={() => void deliver((b, n) => printBlob(b, n, content ? livePages(content).length : undefined), undefined, false)}>Print</Button>
+        )}
         {failed ? (
-          <Button tone="primary" icon={RotateCw} className="flex-1" onClick={() => setTries((n) => n + 1)}>Try again</Button>
+          <Button tone="primary" icon={RotateCw} className={MAIN_ACTION} onClick={() => setTries((n) => n + 1)}>Try again</Button>
         ) : (
-          <Button tone={offer ? 'secondary' : 'primary'} icon={Download} className="flex-1" disabled={!blob || busy} onClick={() => void deliver((b, n) => downloadBlob(b, n, true), close)}>
+          <Button tone={offer ? 'secondary' : 'primary'} icon={Download} className={MAIN_ACTION} disabled={!blob || busy} onClick={() => void deliver((b, n) => downloadBlob(b, n, true), close)}>
             {blob ? `${isNative() ? 'Save to device' : 'Download'}, ${formatBytes(blob.size)}` : 'Preparing'}
           </Button>
         )}
-      </>
+      </div>
     }>
       {offer && (
         <div data-testid="smaller-offer" className="space-y-3 rounded-xl bg-red-line/10 p-3 ring-1 ring-inset ring-red-line/40">
@@ -115,7 +124,7 @@ export default function ExportModal() {
               // The store drops the copy once the document has really been replaced.
               if (!compressStore.get().copy) setSwitched({ before: offer.before, after: offer.after });
             }).finally(() => setBusy(false));
-          }}>Save the smaller version instead</Button>
+          }}>Use the smaller version</Button>
         </div>
       )}
       {!offer && switched && (
@@ -129,10 +138,10 @@ export default function ExportModal() {
         <div className="space-y-2">
           <p className="text-[13px] font-medium text-fog-200">Form fields</p>
           <Segmented label="Form fields" value={flatten ? 'flat' : 'live'} onChange={(v) => setFlatten(v === 'flat')} options={[{ value: 'live', label: 'Keep fillable' }, { value: 'flat', label: 'Flatten' }]} />
-          {flatten && <Hint>Answers become plain page content that nobody can edit.</Hint>}
+          <Hint>{flatten ? 'Answers become plain page content that nobody can edit.' : 'Whoever gets the file can still fill in or change the answers.'}</Hint>
         </div>
       )}
-      <Toggle label="Remove metadata" hint="Author, title, dates, software and XMP data" checked={strip} onChange={setStrip} />
+      <Toggle label="Remove metadata" hint="Hidden author, title, dates and software" checked={strip} onChange={setStrip} />
     </Modal>
   );
 }

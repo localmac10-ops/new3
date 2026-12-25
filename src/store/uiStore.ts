@@ -1,4 +1,4 @@
-import type { ActiveTool, FieldType, RedactionBox, SavedSignature } from '../types/pdf';
+import type { ActiveTool, FieldType, PdfRect, RedactionBox, SavedSignature } from '../types/pdf';
 import { createStore, useStore } from './createStore';
 
 /** The contract's tools, and four with a panel of their own. */
@@ -32,7 +32,8 @@ export interface UiState {
   selectedId: string | null;
   zoom: number;
   currentPage: number;
-  scrollTo: { page: number; at: number } | null;
+  /** A place the viewer is asked to bring into view, once. `spot` is a box on that page in display points; without it the page's top. */
+  scrollTo: { page: number; at: number; spot?: PdfRect } | null;
   annotateMode: AnnotateMode;
   highlightColor: string;
   inkColor: string;

@@ -7,6 +7,9 @@ import { isOnScreen, nearPages, pagePool } from './viewport';
 import { useProfile } from '../hooks';
 import { PageOverlay } from './PageOverlay';
 import { FormLayer } from './FormLayer';
+import { FindLayer } from './FindLayer';
+import { TextLayer } from './TextLayer';
+import { useUi } from '../../store/uiStore';
 import { Button } from '../ui';
 
 interface Props {
@@ -24,6 +27,8 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({ page, index, size, sc
   const [near, setNear] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { maxViewportDpr } = useProfile();
+  // Text can be selected while reading. With a tool open, presses on the page are the tool's.
+  const reading = useUi((s) => s.tool === 'select');
   const rotation = pageRotation(page);
   const w = size.w * scale;
   const h = size.h * scale;
@@ -90,8 +95,10 @@ export const PdfPageCanvas = memo(function PdfPageCanvas({ page, index, size, sc
       style={{ width: w, height: h, scrollMarginTop: 12 }}
     >
       <div ref={host} className="absolute inset-0 overflow-hidden rounded-[2px]" />
+      {near && !error && reading && <TextLayer page={page} index={index} size={size} scale={scale} />}
       {near && !error && <FormLayer page={page} scale={scale} />}
       {near && <PageOverlay page={page} index={index} size={size} scale={scale} />}
+      {near && <FindLayer page={page} size={size} scale={scale} />}
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-800">
           <p>This page could not be drawn. {error}</p>

@@ -142,10 +142,27 @@ export function PdfViewport() {
     return () => cancelAnimationFrame(frame);
   }, [covered, width, scale, pages.length]);
 
+  // A request is carried out once. Left standing, it would pull the view back at the next turn of the screen or the next document.
   useEffect(() => {
-    if (!scrollTo || width === 0) return;
-    scroller.current?.querySelector(`[data-page-index="${scrollTo.page}"]`)?.scrollIntoView({ block: 'start' });
-  }, [scrollTo, width]);
+    const el = scroller.current;
+    if (!scrollTo || width === 0 || !el) return;
+    uiStore.set({ scrollTo: null });
+    const frame = el.querySelector(`[data-page-index="${scrollTo.page}"]`);
+    if (!frame) return;
+    if (!scrollTo.spot) return frame.scrollIntoView({ block: 'start' });
+    // A spot on the page, such as a search hit: into the middle of what can be seen, unless it is in plain view already.
+    const box = el.getBoundingClientRect();
+    const page = frame.getBoundingClientRect();
+    const k = page.width / (sizes[scrollTo.page]?.w ?? page.width);
+    const spot = { left: page.left + scrollTo.spot.x * k, top: page.top + scrollTo.spot.y * k, width: scrollTo.spot.width * k, height: scrollTo.spot.height * k };
+    // The tool sheet and an open keyboard lie over the lower end.
+    const vv = window.visualViewport;
+    const bottom = Math.min(box.bottom - (uiStore.get().sheet?.cover ?? 0), vv ? vv.offsetTop + vv.height : box.bottom);
+    const edge = Math.min(48, (bottom - box.top) / 4);
+    const down = spot.top < box.top + edge || spot.top + spot.height > bottom - edge ? spot.top + spot.height / 2 - (box.top + bottom) / 2 : 0;
+    const across = spot.left < box.left + 8 || spot.left + spot.width > box.right - 8 ? spot.left + spot.width / 2 - (box.left + box.right) / 2 : 0;
+    if (down || across) el.scrollBy(across, down);
+  }, [scrollTo, width, sizes]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -157,6 +174,13 @@ export function PdfViewport() {
           tabIndex={0}
           aria-label="Document pages"
           className="desk thin-scroll absolute inset-0 overflow-auto overscroll-contain outline-none"
+          // Text selected on the pages goes to the clipboard as composed characters, which is what other apps expect of Hindi and of accents.
+          onCopy={(e) => {
+            const picked = (e.target as Element).closest?.('input,textarea,select') ? '' : window.getSelection()?.toString() ?? '';
+            if (!picked) return;
+            e.clipboardData.setData('text/plain', picked.normalize('NFC'));
+            e.preventDefault();
+          }}
         >
           <div
             ref={inner}

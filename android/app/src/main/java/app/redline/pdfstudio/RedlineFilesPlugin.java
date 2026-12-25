@@ -18,6 +18,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.print.PrintJob;
+import android.print.PrintManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -55,7 +57,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Moves files between the page and the rest of the device, which a WebView cannot do on its own:
- * out through the system "save as" picker or the share sheet, and in from "Open with" and "Share".
+ * out through the system "save as" picker, the share sheet or the print dialog, and in from "Open with" and "Share".
  * It also answers the few questions about the device that the page has no way to ask, and lists the PDFs
  * on the phone once the user has allowed that.
  * Nothing here sends a byte anywhere but to the place the user picks, and nothing on the phone's shared
@@ -267,6 +269,59 @@ public class RedlineFilesPlugin extends Plugin {
                 call.resolve(new JSObject().put("shared", false));
             } catch (RuntimeException e) {
                 call.reject(sentence("The share sheet could not be opened", e), e);
+            }
+        });
+    }
+
+    /**
+     * Opens Android's print dialog for an export. Answers as soon as the dialog is on its way: what the user
+     * does there, and whether paper comes out, is between them and the printer. The export is deleted when
+     * the dialog is done with it; one that is left behind goes the way of every old export.
+     */
+    @PluginMethod
+    public void print(PluginCall call) {
+        File file = outgoingOrReject(call);
+        if (file == null) {
+            return;
+        }
+        try {
+            // The print dialog lays out PDFs and nothing else. Anything else would come out as an error page or not at all.
+            if (!PrintRules.isPdf(typeOf(file), TempFiles.head(file, PrintRules.HEADER_BYTES))) {
+                call.reject(PrintRules.NOT_A_PDF);
+                return;
+            }
+        } catch (IOException e) {
+            call.reject(sentence("The file could not be read for printing", e), e);
+            return;
+        }
+        int pages = PrintRules.knownPages(call.getInt("pages"));
+        File root = TempFiles.outgoing(getContext());
+        Runnable whenOver = () -> {
+            File folder = PrintRules.folderToDelete(root, file);
+            if (folder == null) {
+                return;
+            }
+            types.remove(folder.getName());
+            if (!TempFiles.delete(folder)) {
+                Logger.error(TempFiles.LOG_TAG, "Could not delete an export after printing it", null);
+            }
+        };
+        // Android opens the print dialog for an activity only, and only from the thread that draws it.
+        bridge.executeOnMainThread(() -> {
+            try {
+                Activity activity = getActivity();
+                PrintManager printing = activity == null ? null : (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
+                // No job means no dialog: the phone was built without printing, or its print service is switched off.
+                PrintJob job = printing == null
+                    ? null
+                    : printing.print(PrintRules.jobName(file.getName()), new PdfPrintAdapter(file, pages, whenOver), null);
+                if (job == null) {
+                    call.reject(PrintRules.NO_PRINTING);
+                } else {
+                    call.resolve(new JSObject().put("opened", true));
+                }
+            } catch (RuntimeException e) {
+                call.reject(sentence("The print dialog could not be opened", e) + " Share the file to a printer app instead.", e);
             }
         });
     }
@@ -872,7 +927,7 @@ public class RedlineFilesPlugin extends Plugin {
     }
 
     /** A message for the user: what went wrong, with the system's own reason in brackets when it gave one. */
-    private static String sentence(String what, Exception cause) {
+    static String sentence(String what, Exception cause) {
         String reason = cause.getLocalizedMessage();
         return reason == null || reason.isEmpty() ? what + "." : what + " (" + reason + ").";
     }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { askFilesAccess, CHUNK_BYTES, filesAccess, isNative, listPdfs, openDevicePdf, saveNative, shareNative, takeIncoming, toBase64 } from '../core/native';
+import { askFilesAccess, CHUNK_BYTES, filesAccess, isNative, listPdfs, openDevicePdf, printPdf, saveNative, shareNative, takeIncoming, toBase64, type EachChunk } from '../core/native';
 
 interface Call {
   method: string;
@@ -25,6 +25,7 @@ function fakeApp(answers: Record<string, Answer> = {}) {
     },
     save: () => ({ saved: true }),
     share: () => ({ shared: true }),
+    print: () => ({ opened: true }),
     discard: () => ({}),
     takeIncoming: () => ({ files: [] }),
     release: () => ({}),
@@ -142,6 +143,80 @@ describe('saving through the app', () => {
     app = fakeApp({ share: () => ({ shared: false }) });
     expect(await shareNative(pdfBlob(bytes), 'a.pdf')).toBe(false);
     expect(app.methods()).toEqual(['begin', 'write', 'share']);
+  });
+});
+
+describe('printing through the app', () => {
+  const NO_PRINTING = 'This phone has no print service. Share the file to a printer app instead.';
+
+  it('hands the file over like a save, chunk by chunk and unchanged, and then asks for the print dialog', async () => {
+    const app = fakeApp();
+    const bytes = noise(CHUNK_BYTES * 2 + 12_345);
+    await expect(printPdf(pdfBlob(bytes), 'report.pdf', undefined, 12)).resolves.toBeUndefined();
+
+    expect(app.methods()).toEqual(['begin', 'write', 'write', 'write', 'print']);
+    expect(app.calls[0].options).toEqual({ name: 'report.pdf', mime: 'application/pdf' });
+    expect(app.calls.filter((c) => c.method === 'write').map((c) => Buffer.from(String(c.options.data), 'base64').length)).toEqual([CHUNK_BYTES, CHUNK_BYTES, 12_345]);
+    expect(app.bytesOf('out-1').equals(Buffer.from(bytes))).toBe(true);
+    // The same file that was written is the one printed, with the page count the caller knew.
+    expect(app.calls.at(-1)?.options).toEqual({ id: 'out-1', pages: 12 });
+  });
+
+  it('leaves out a page count that is not a count', async () => {
+    for (const pages of [undefined, 0, -2, 1.5, Number.NaN]) {
+      const app = fakeApp();
+      await printPdf(pdfBlob(noise(10)), 'a.pdf', undefined, pages);
+      expect(app.calls.at(-1)).toEqual({ method: 'print', options: { id: 'out-1' } });
+    }
+  });
+
+  it('passes on the sentence of a phone that cannot print, and discards the file it had handed over', async () => {
+    const app = fakeApp({ print: () => { throw new Error(NO_PRINTING); } });
+    await expect(printPdf(pdfBlob(noise(100)), 'a.pdf')).rejects.toThrow(NO_PRINTING);
+    expect(app.methods()).toEqual(['begin', 'write', 'print', 'discard']);
+    expect(app.calls.at(-1)?.options).toEqual({ id: 'out-1' });
+  });
+
+  it('prints nothing when the hand-over is stopped on the way, and discards what had arrived', async () => {
+    const app = fakeApp();
+    const stopAfterTwo: EachChunk = async (starts, step) => {
+      for (const [i, at] of starts.entries()) {
+        if (i === 2) throw new DOMException('Cancelled', 'AbortError');
+        await step(at);
+      }
+    };
+    await expect(printPdf(pdfBlob(noise(CHUNK_BYTES * 5)), 'big.pdf', stopAfterTwo)).rejects.toThrow('Cancelled');
+    expect(app.methods()).toEqual(['begin', 'write', 'write', 'discard']);
+  });
+
+  it('does not wait for the paper: an app shell that never says the dialog opened is given up after half a minute', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = fakeApp({ print: () => new Promise(() => undefined) });
+      let ended = '';
+      void printPdf(pdfBlob(noise(10)), 'a.pdf').then(() => (ended = 'opened'), (err: Error) => (ended = err.message));
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(ended).toBe('');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ended).toBe('Android did not answer. Close Redline, open it again and try once more.');
+      expect(app.methods()).toEqual(['begin', 'write', 'print', 'discard']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prints a second file after the first, each from its own hand-over', async () => {
+    const app = fakeApp();
+    const [first, second] = [noise(CHUNK_BYTES + 7), noise(900)];
+    await Promise.all([printPdf(pdfBlob(first), 'first.pdf'), printPdf(pdfBlob(second), 'second.pdf', undefined, 3)]);
+    expect(app.methods()).toEqual(['begin', 'write', 'write', 'print', 'begin', 'write', 'print']);
+    expect(app.calls.filter((c) => c.method === 'print').map((c) => c.options)).toEqual([{ id: 'out-1' }, { id: 'out-2', pages: 3 }]);
+    expect(app.bytesOf('out-1').equals(Buffer.from(first))).toBe(true);
+    expect(app.bytesOf('out-2').equals(Buffer.from(second))).toBe(true);
+  });
+
+  it('is not there in a browser', async () => {
+    await expect(printPdf(pdfBlob(noise(10)), 'a.pdf')).rejects.toThrow('This only works in the Android app.');
   });
 });
 

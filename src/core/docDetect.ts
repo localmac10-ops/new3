@@ -156,6 +156,68 @@ export function warpQuad(src: Bytes, sw: number, sh: number, quad: Quad, dw: num
   return out;
 }
 
+/* ---------- Clean edges ---------- */
+
+/** How deep the rim of a straightened cut is looked at, as a share of the side across it, and at least this many pixels. */
+const RIM_SHARE = 0.02;
+const RIM_MIN = 3;
+/** A rim pixel belongs to the desk when it is this far from the paper further in: in gray levels, and as a share of the paper's brightness. */
+const RIM_STEP = 18;
+const RIM_STEP_SHARE = 0.1;
+/** One line in ten may keep a trace: a bent corner or a stray shadow must not cost the whole side its margin. */
+const RIM_LINES = 0.9;
+
+/** Which sides of a cut (top, right, bottom, left) run along the border of the photo. Nothing lies beyond those. */
+export function sidesOnBorder(q: Quad): boolean[] {
+  const along = (a: Point, b: Point) => (a.x < NEAR && b.x < NEAR) || (a.x > 1 - NEAR && b.x > 1 - NEAR) || (a.y < NEAR && b.y < NEAR) || (a.y > 1 - NEAR && b.y > 1 - NEAR);
+  return q.map((p, i) => along(p, q[(i + 1) % 4]));
+}
+
+/**
+ * How many pixels to take off the top, right, bottom and left of a straightened cut so that no sliver of the desk
+ * stays along it. A corner set a pixel or two outside the sheet leaves such a sliver, and a filter turns it into a
+ * dark broken line. Each line across a side is followed inwards from the rim for as long as it differs from the
+ * paper just beyond the strip that is looked at; a line that differs all the way is print or a picture, not a sliver,
+ * and counts as clean. `skip` names the sides to leave alone.
+ */
+export function rimToTrim(rgba: Bytes, w: number, h: number, skip: boolean[] = []): [number, number, number, number] {
+  const gray = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    return (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+  };
+  const side = (n: number): number => {
+    const flat = n % 2 === 0;
+    const [across, along] = flat ? [h, w] : [w, h];
+    const deep = Math.max(RIM_MIN, Math.ceil(across * RIM_SHARE));
+    if (skip[n] || across < deep * 4 || along < 8) return 0;
+    // `d` pixels in from the rim, at place `t` along it.
+    const at = (t: number, d: number) => (n === 0 ? gray(t, d) : n === 1 ? gray(w - 1 - d, t) : n === 2 ? gray(t, h - 1 - d) : gray(d, t));
+    const runs = new Uint16Array(along);
+    for (let t = 0; t < along; t++) {
+      const paper = (at(t, deep) + at(t, deep + 1) + at(t, deep + 2)) / 3;
+      const step = Math.max(RIM_STEP, paper * RIM_STEP_SHARE);
+      let run = 0;
+      while (run < deep && Math.abs(at(t, run) - paper) > step) run++;
+      runs[t] = run < deep ? run : 0;
+    }
+    const worst = runs.sort()[Math.min(along - 1, Math.floor(along * RIM_LINES))];
+    // The last pixel of a sliver is a blend of desk and paper, too faint to count but not to see.
+    return worst ? Math.min(deep, worst + 2) : 0;
+  };
+  return [side(0), side(1), side(2), side(3)];
+}
+
+/** Pulls a cut straight and takes the slivers of desk off its rim. The result can be a few pixels smaller than asked for. */
+export function flattenQuad(src: Bytes, sw: number, sh: number, quad: Quad, dw: number, dh: number): { rgba: Uint8ClampedArray; w: number; h: number } {
+  const flat = warpQuad(src, sw, sh, quad, dw, dh);
+  const [top, right, bottom, left] = rimToTrim(flat, dw, dh, sidesOnBorder(quad));
+  const [w, h] = [dw - left - right, dh - top - bottom];
+  if (w === dw && h === dh) return { rgba: flat, w, h };
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) rgba.set(flat.subarray(((y + top) * dw + left) * 4, ((y + top) * dw + left + w) * 4), y * w * 4);
+  return { rgba, w, h };
+}
+
 /* ---------- Finding the page ---------- */
 
 /** A smaller sheet is more likely something lying on the desk than the page meant. */

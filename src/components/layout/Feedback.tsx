@@ -58,7 +58,7 @@ export function Toasts() {
     ? { bottom: 24 }
     : low
       ? { bottom: `calc(env(safe-area-inset-bottom) + ${DOCK_HEIGHT + 10}px)` }
-      : { top: 'calc(env(safe-area-inset-top) + 64px)', ...(sideways && { left: 'calc(env(safe-area-inset-left) + 4rem)', right: `calc(env(safe-area-inset-right) + ${sheet?.beside ?? 0}px)` }) };
+      : { top: 'calc(env(safe-area-inset-top) + 64px + var(--find-h, 0px))', ...(sideways && { left: 'calc(env(safe-area-inset-left) + 4rem)', right: `calc(env(safe-area-inset-right) + ${sheet?.beside ?? 0}px)` }) };
   return (
     <div aria-live="polite" data-testid="toasts" className="pointer-events-none fixed inset-x-0 z-[70] flex flex-col items-center gap-2 px-4" style={place}>
       {toasts.map((t) => <Notice key={t.id} toast={t} />)}

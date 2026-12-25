@@ -1,4 +1,4 @@
-import type { ImagePrepRequest, ImagePrepResponse, PageFindRequest, PageFindResponse, ScanWarpRequest, SignatureCutoutRequest } from '../types/workers';
+import type { FrameFindRequest, FrameScanRequest, FrameScanResponse, ImagePrepRequest, ImagePrepResponse, PageFindRequest, PageFindResponse, ScanWarpRequest, SignatureCutoutRequest } from '../types/workers';
 import type { Quad } from '../core/docDetect';
 import { disposeCanvas } from '../core/canvasPool';
 import { canvasToBlob } from '../core/pdfLoader';
@@ -9,7 +9,7 @@ export type ImagePrepResult = Extract<ImagePrepResponse, { ok: true }>;
 type Request = ImagePrepRequest | SignatureCutoutRequest | ScanWarpRequest;
 /** What to do with the pixels. `runImagePrep` adds the pixels themselves. */
 type Task = Request extends infer R ? (R extends Request ? Omit<R, 'id' | 'width' | 'height' | 'rgbaBuffer'> : never) : never;
-type Reply = ImagePrepResult | PageFindResponse;
+type Reply = ImagePrepResult | PageFindResponse | FrameScanResponse;
 
 let worker: Worker | null = null;
 let nextId = 1;
@@ -25,7 +25,7 @@ function failAll(err: Error): void {
 function getWorker(): Worker {
   if (!worker) {
     worker = new Worker(new URL('./imagePrep.worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<ImagePrepResponse | PageFindResponse>) => {
+    worker.onmessage = (e: MessageEvent<ImagePrepResponse | PageFindResponse | FrameScanResponse>) => {
       const p = pending.get(e.data.id);
       pending.delete(e.data.id);
       if (e.data.ok) p?.resolve(e.data);
@@ -38,6 +38,12 @@ function getWorker(): Worker {
 
 /** Pixels move to the worker without copies. Aborting kills the worker mid-page. */
 function send(img: ImageData, task: Task | Pick<PageFindRequest, 'op'>, signal?: AbortSignal): Promise<Reply> {
+  const rgbaBuffer = img.data.buffer as ArrayBuffer;
+  return post((id) => ({ ...task, id, width: img.width, height: img.height, rgbaBuffer }) as Request | PageFindRequest, rgbaBuffer, signal);
+}
+
+/** What is handed over is gone from this side once the message is on its way. */
+function post(message: (id: string) => Request | PageFindRequest | FrameFindRequest | FrameScanRequest, handedOver: Transferable, signal?: AbortSignal): Promise<Reply> {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
     const id = String(nextId++);
@@ -48,8 +54,14 @@ function send(img: ImageData, task: Task | Pick<PageFindRequest, 'op'>, signal?:
       resolve: (r) => { done(); resolve(r); },
       reject: (e) => { done(); reject(e); },
     });
-    const rgbaBuffer = img.data.buffer as ArrayBuffer;
-    getWorker().postMessage({ ...task, id, width: img.width, height: img.height, rgbaBuffer } as Request | PageFindRequest, [rgbaBuffer]);
+    try {
+      getWorker().postMessage(message(id), [handedOver]);
+    } catch (err) {
+      // The message never left, for example because this browser cannot hand over a camera frame.
+      pending.delete(id);
+      done();
+      reject(err as Error);
+    }
   });
 }
 
@@ -61,6 +73,16 @@ export async function runImagePrep(img: ImageData, task: Task, signal?: AbortSig
 /** The sheet of paper in a small photo, or null when none stands out. */
 export async function runPageFind(img: ImageData, signal?: AbortSignal): Promise<Quad | null> {
   return ((await send(img, { op: 'FIND_PAGE' }, signal)) as PageFindResponse).quad;
+}
+
+/** The sheet of paper in a camera frame, looked for on a copy `side` pixels long. The frame is handed over: the worker reads its pixels. */
+export async function runFrameFind(frame: VideoFrame, side: number): Promise<Quad | null> {
+  return ((await post((id) => ({ id, op: 'FIND_PAGE_IN_FRAME', frame, side }), frame)) as PageFindResponse).quad;
+}
+
+/** A camera frame made into a page, all of it in the worker. */
+export async function runFrameScan(frame: VideoFrame, task: Omit<FrameScanRequest, 'id' | 'op' | 'frame'>): Promise<FrameScanResponse> {
+  return (await post((id) => ({ ...task, id, op: 'SCAN_FRAME', frame }), frame)) as FrameScanResponse;
 }
 
 /** Reads the pixels and frees the canvas in the same step. */
